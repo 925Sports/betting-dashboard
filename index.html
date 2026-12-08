@@ -8,7 +8,7 @@
   <link rel="icon" type="image/png" href="./favicon-32.png" sizes="32x32" />
   <link rel="icon" type="image/png" href="./favicon-16.png" sizes="16x16" />
   <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
-  <link rel="stylesheet" href="./styles.css?v=1110c" />
+  <link rel="stylesheet" href="./styles.css?v=1110l" />
 </head>
 <body>
   <div id="loader" class="loader">
@@ -200,7 +200,16 @@
           <div class="brand-title">My bets</div>
           <div class="line-note">Saved from the board or a player profile. Click a card to open the player. A PrizePicks save also lands on the slip.</div>
         </div>
+        <label class="chk">Sport <select id="betsSport"><option value="all">All sports</option></select></label>
+        <label class="chk">Date <select id="betsDate"><option value="all">All dates</option></select></label>
+        <label class="chk">Type <select id="betsType">
+          <option value="all">All</option>
+          <option value="dfs">DFS</option>
+          <option value="traditional">Traditional</option>
+          <option value="exchange">Exchange</option>
+        </select></label>
         <label class="chk">Book <select id="betsBook"><option value="all">All books</option></select></label>
+        <label class="chk"><input type="checkbox" id="betsGroupGame" /> Group by game</label>
         <button type="button" class="book-pick" id="betsClear">Clear</button>
       </div>
       <div id="betsGrid" class="bets-grid"></div>
@@ -333,6 +342,6 @@
     <div class="popup-card" id="popupCard"></div>
   </div>
   <div id="flagTip" class="flag-tip" hidden></div>
-  <script src="./app.js?v=1110d"></script>
+  <script src="./app.js?v=1110l"></script>
 </body>
 </html>
