@@ -125,6 +125,10 @@ const state = {
   hotN: 5,
   arbDesk: "traditional",
   betsBook: "all",
+  betsSport: "all",
+  betsDate: "all",
+  betsType: "all",
+  betsGroupGame: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -516,6 +520,15 @@ function nbaEdgePack(row) {
 }
 
 function nbaSheetHit(row) {
+  // A whole PrizePicks number pushes on a tie. The sheet Edge % counts that
+  // tie as a win, so it is not the chance the pick cashes.
+  if (!isFantasyStat(row.stat) && isWholeLine(gradedLine(row))) {
+    if (row.hit_model === "cash_no_push") {
+      const cash = Number(row.pct_to_hit);
+      if (saneSheet(cash)) return +cash.toFixed(1);
+    }
+    return null;
+  }
   const side = String(row.side || "");
   const over = Number(row.sheet_over);
   const under = Number(row.sheet_under);
@@ -529,12 +542,8 @@ function nbaSheetHit(row) {
     const other = side === "Under" ? "Over" : side === "Over" ? "Under" : "";
     if (other && saneSheet(pack[other])) return +(100 - Number(pack[other])).toFixed(1);
   }
-  if (row.hit_model === "cash_no_push") {
-    const raw = Number(row.pct_raw);
-    if (saneSheet(raw)) return +raw.toFixed(1);
-  }
   const stored = Number(row.pct_to_hit);
-  if (row.hit_model !== "cash_no_push" && saneSheet(stored)) return +stored.toFixed(1);
+  if (saneSheet(stored)) return +stored.toFixed(1);
   return null;
 }
 
@@ -1002,7 +1011,7 @@ function splitStats(games, stat, line, side) {
         if (over ? x.v > ln : x.v < ln) hits += 1;
       });
     }
-    const hit = graded ? +((hits / graded) * 100).toFixed(0) : null;
+    const hit = list.length ? +((hits / list.length) * 100).toFixed(0) : null;
     return { label, n: list.length, avg, hit, hits, pushes };
   }
   const last = (n) => pack(`L${n}`, vals.slice(-n));
@@ -1063,53 +1072,130 @@ function logBarLabel(g) {
   return g?.week != null ? `W${g.week}` : "";
 }
 
-function renderSplitChart(focus, recs) {
+
+function onOffHtml(focus) {
+  if (sportOf(focus) !== "NBA") return "";
+  const roster = nbaRosterOf(focus.player);
+  const team = roster?.team || "";
+  const projMin = roster?.projMin || roster?.min || 30;
+  const name = focus.player;
+
+  // On/Off
+  const pairs = (state.nbaOnOff || []).filter(r => 
+    normName(r.teammate) === normName(name) && (!team || r.team === team)
+  );
+  if (!pairs.length) {
+    return `<div class="muted">No on/off pairs with ≥20 min on and off for this player (nba_onoff.csv).</div>`;
+  }
+  const onMin = pairs.reduce((s,r) => s + r.minOn, 0);
+  const onFp = pairs.reduce((s,r) => s + r.fpOn, 0);
+  const offMin = pairs.reduce((s,r) => s + r.minOff, 0);
+  const offFp = pairs.reduce((s,r) => s + r.fpOff, 0);
+  const onRate = onMin ? onFp / onMin : 0;
+  const offRate = offMin ? offFp / offMin : 0;
+  const onProj = +(onRate * projMin).toFixed(1);
+  const offProj = +(offRate * projMin).toFixed(1);
+
+  const helps = [];
+  const hurts = [];
+  pairs.forEach(r => {
+    const withR = r.minOn ? r.fpOn / r.minOn : 0;
+    const withoutR = r.minOff ? r.fpOff / r.minOff : 0;
+    const diff = withR - withoutR;
+    const row = { star: r.player, withR, withoutR, diff, withProj: +(withR * projMin).toFixed(1), withoutProj: +(withoutR * projMin).toFixed(1) };
+    if (diff > 0.001) helps.push(row); else hurts.push(row);
+  });
+  helps.sort((a,b) => b.diff - a.diff);
+  hurts.sort((a,b) => a.diff - b.diff);
+
+  const table = (list, title) => list.length ? `<h4 class="popup-h" style="margin-top:12px">${title}</h4>
+    <table class="popup-table"><thead><tr><th>With</th><th>With rate</th><th>Without</th><th>Diff</th><th>With proj</th><th>Without proj</th></tr></thead>
+    <tbody>${list.slice(0,8).map(r => `<tr>
+      <td>${escapeHtml(r.star)}</td>
+      <td>${r.withR.toFixed(3)}</td>
+      <td>${r.withoutR.toFixed(3)}</td>
+      <td class="${r.diff > 0 ? "pct good" : "pct bad"}">${r.diff > 0 ? "+" : ""}${r.diff.toFixed(3)}</td>
+      <td>${r.withProj}</td>
+      <td>${r.withoutProj}</td>
+    </tr>`).join("")}</tbody></table>` : "";
+
+  return `<div class="popup-stat" style="margin:10px 0">
+    <b>On/Off Court</b> (nba_onoff.csv) · proj min ${projMin.toFixed(0)}
+    <div>On court proj: <b>${onProj}</b> · Off court proj: <b>${offProj}</b></div>
+  </div>
+  ${table(helps, "Helps when on")}
+  ${table(hurts, "Hurts when on")}
+  <div class="corr-why" style="margin-top:6px">Positive diff = higher rate with the star on the court. Sources: nba_onoff.csv.</div>`;
+}
+
+function renderProjectionsChart(focus) {
+  if (sportOf(focus) !== "NBA") return "";
+  const roster = nbaRosterOf(focus.player);
+  if (!roster) return `<div class="muted">No projection data for this player yet.</div>`;
+  const line = Number(displayLine(focus) ?? focus.line);
+  if (!Number.isFinite(line)) return `<div class="muted">No line on this bet.</div>`;
+  const side = String(focus.side || "Over").toLowerCase();
+  const bars = [
+    { label: "DVP Adj", value: roster.dvpAdjusted },
+    { label: "Total Proj", value: roster.totalProjection },
+    { label: "Avg Proj", value: roster.avgProjected },
+    { label: "Line", value: line, isLine: true },
+    { label: "UD Line", value: roster.underdogLine },
+  ].filter((b) => b.value != null && Number.isFinite(Number(b.value)));
+  if (bars.length < 2) return `<div class="muted">Projection data not available for this player.</div>`;
+  const max = Math.max(...bars.map((b) => Number(b.value)), line) * 1.08;
+  const height = 220;
+  const barHtml = bars.map((b) => {
+    const v = Number(b.value);
+    const h = Math.max(8, (v / max) * height);
+    const favorable = b.isLine ? false : (side === "over" ? v > line : v < line);
+    const cls = b.isLine ? "proj-bar line" : (favorable ? "proj-bar good" : "proj-bar");
+    return `<div class="proj-col">
+      <div class="proj-val">${v.toFixed(1)}</div>
+      <div class="${cls}" style="height:${h}px"></div>
+      <div class="proj-lab">${escapeHtml(b.label)}</div>
+    </div>`;
+  }).join("");
+  const linePct = (line / max) * 100;
+  return `<div class="proj-chart">
+    <div class="proj-bars" style="height:${height}px">${barHtml}</div>
+    <div class="proj-line" style="bottom:${linePct}%"></div>
+  </div>
+  <div class="corr-why" style="margin-top:10px">Green bars are on the favorable side of the current line for this ${escapeHtml(focus.side || "Over")}. The dashed line is the bet line.</div>`;
+}
+
+function renderSplitChart(focus, recs, mode) {
   recs = orderedLogs(recs);
   if (!recs.length || !focus?.stat) return "";
   const splits = splitStats(recs, focus.stat, focus.line, focus.side);
   if (!splits) return "";
+  const full = mode === "full";
   const oppSplit = vsOppSplit(recs, focus.stat, focus.line, focus.side, upcomingOpp(focus));
   const ln = focus.line == null ? null : Number(focus.line);
   const all = recs.slice(-20);
-  const showAll = !!state.popupChartAll && all.length > 5;
-  const barsSrc = showAll ? all : all.slice(-5);
-  const bars = barsSrc.reverse().map((g) => {
+  const barsSrc = full ? all : all.slice(-5);
+  const bars = barsSrc.slice().reverse().map((g) => {
     const v = logValue(g, focus.stat);
     let cls = "void";
     if (v == null || ln == null) cls = "void";
     else if (v === ln) cls = "push";
     else if (v > ln) cls = "over";
-    else if (v < ln) cls = "under";
-    else cls = "push";
+    else cls = "under";
     return { g, v, cls, lab: logBarLabel(g) };
   });
   const maxV = Math.max(...bars.map((b) => Number(b.v) || 0), ln || 0, 1);
   const trackH = 128;
   const linePx = ln == null ? 0 : Math.max(2, Math.min(trackH - 2, Math.round((ln / maxV) * trackH)));
-  const seenN = new Set();
-  const windows = [splits.L5, splits.L10, splits.all]
-    .filter((s) => s && s.n)
-    .filter((s) => {
-      if (seenN.has(s.n)) return false;
-      seenN.add(s.n);
-      return true;
-    });
   const card = (title, s, extra) => {
     if (!s || !s.n) return `<div class="hit-card empty"><span>${escapeHtml(title)}</span><b>—</b><em>${escapeHtml(extra || "No games")}</em></div>`;
     return `<div class="hit-card">
       <span>${escapeHtml(title)}</span>
       <b class="${s.hit == null ? "" : pctClass(s.hit)}">${s.hit == null ? "—" : `${s.hit}%`}</b>
-      <em>${s.n} game${s.n === 1 ? "" : "s"}${s.avg != null ? ` · avg ${s.avg}` : ""}</em>
+      <em>${s.n} game${s.n === 1 ? "" : "s"}${s.avg != null ? ` · avg ${s.avg}` : ""}${s.pushes ? ` · ${s.pushes} push` : ""}</em>
     </div>`;
   };
-  const slots = Math.max(bars.length, 1);
-  const more = all.length > 5
-    ? `<button type="button" class="chart-more" data-chart-more="${showAll ? "less" : "more"}" title="${showAll ? "Show last 5" : `Show last ${all.length}`}">${showAll ? "‹" : "›"}</button>`
-    : "";
-  return `<h4 class="popup-h">Recent vs ${escapeHtml(focus.side || "")} ${focus.line ?? ""} ${escapeHtml(focus.stat || "")}</h4>
-    <div class="split-note">Green is over the line. Red is under it. Gray is a push. Left bar is the most recent game.</div>
-    <div class="chart-row">
-    <div class="log-bars" style="--slots:${slots}">
+  const barHtml = bars.length ? `<div class="chart-row">
+    <div class="log-bars" style="--slots:${Math.max(bars.length, 1)}">
       ${bars.map((b) => {
         const hPx = b.v == null ? 4 : Math.max(8, Math.round((Number(b.v) / maxV) * trackH));
         return `<div class="log-col" title="${escapeHtml(b.lab)} vs ${escapeHtml(b.g.opp || "")}: ${b.v ?? "—"}">
@@ -1123,14 +1209,22 @@ function renderSplitChart(focus, recs) {
         </div>`;
       }).join("")}
     </div>
-    ${more}
-    </div>
+  </div>` : "";
+  const note = `<div class="split-note">Green is over the line. Red is under it. Gray is a push. Left bar is the most recent game.</div>`;
+  if (!full) {
+    return `<h4 class="popup-h">Last 5 vs ${escapeHtml(focus.side || "")} ${focus.line ?? ""} ${escapeHtml(focus.stat || "")}</h4>
+      ${note}
+      ${barHtml}`;
+  }
+  const season = splits.all?.n ? splits.all : null;
+  return `<h4 class="popup-h">Season, home, away</h4>
     <div class="hit-grid">
-      ${windows.map((s) => card(s.n >= recs.length ? `${currentSeason()} (${s.n})` : `Last ${s.n}`, s)).join("")}
+      ${card(season ? `${currentSeason()} (${season.n})` : "Season", season)}
       ${card("Home", splits.home)}
       ${card("Away", splits.away)}
       ${oppSplit ? card(oppSplit.label, oppSplit) : card("vs opponent", null, "No prior meeting in these logs")}
-    </div>`;
+    </div>
+    ${all.length > 5 ? `<h4 class="popup-h">Every game in the log</h4>${note}${barHtml}` : ""}`;
 }
 
 function bookMark(book, size) {
@@ -3314,6 +3408,16 @@ function nbaRosterOf(name) {
 function nbaLineup(name) {
   const team = nbaTeam(name);
   const code = team?.abbr;
+  // Prefer projected_starters.csv when available
+  if (code && state.nbaStarters?.length) {
+    const five = state.nbaStarters.filter(s => s.team === code).slice(0, 5);
+    if (five.length) {
+      return five.map(s => {
+        const r = nbaRosterOf(s.name) || {};
+        return { name: s.name, pos: s.pos || r.pos || "", headshot: r.headshot || "" };
+      });
+    }
+  }
   if (code && state.nbaRoster?.length) {
     const pool = state.nbaRoster.filter((p) => p.team === code && p.injury !== "Out" && p.injury !== "Doubtful");
     const starters = pool.filter((p) => p.starter);
@@ -3361,6 +3465,8 @@ function nbaTeamBoard(name) {
 
 const NBA_LOG_CSV = "https://raw.githubusercontent.com/925Sports/nba-dfs-data/refs/heads/main/nba_game_log.csv";
 const NBA_STATS_CSV = "https://raw.githubusercontent.com/925Sports/nba-dfs-data/main/nba_stats.csv";
+const NBA_ONOFF_CSV = "https://raw.githubusercontent.com/925Sports/nba-dfs-data/main/nba_onoff.csv";
+const NBA_STARTERS_CSV = "https://raw.githubusercontent.com/925Sports/nba-dfs-data/main/projected_starters.csv";
 const NBA_SEASON_START = Date.UTC(2026, 9, 1);
 
 function nbaDateKey(s) {
@@ -3382,34 +3488,40 @@ function nbaOppCode(match) {
 
 function nbaStatValue(g, stat) {
   const s = String(stat || "").toLowerCase().replace(/\s+/g, "");
-  const pts = Number(g.pts) || 0;
-  const reb = Number(g.reb) || 0;
-  const ast = Number(g.ast) || 0;
-  const stl = Number(g.stl) || 0;
-  const blk = Number(g.blk) || 0;
-  const fg3 = g.fg3 == null ? null : Number(g.fg3);
-  const fg3a = g.fg3a == null ? null : Number(g.fg3a);
-  const fga = g.fga == null ? null : Number(g.fga);
-  const fgm = g.fgm == null ? null : Number(g.fgm);
-  const fta = g.fta == null ? null : Number(g.fta);
-  const ftm = g.ftm == null ? null : Number(g.ftm);
-  const fg2a = g.fg2a == null ? null : Number(g.fg2a);
-  const fg2m = g.fg2m == null ? null : Number(g.fg2m);
-  const oreb = g.oreb == null ? null : Number(g.oreb);
-  const dreb = g.dreb == null ? null : Number(g.dreb);
-  const to = Number(g.to) || 0;
-  const pf = Number(g.pf) || 0;
+  const num = (v) => {
+    if (v == null || v === "") return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
+  const sum = (...parts) => (parts.some((n) => n == null) ? null : parts.reduce((a, b) => a + b, 0));
+  const pts = num(g.pts);
+  const reb = num(g.reb);
+  const ast = num(g.ast);
+  const stl = num(g.stl);
+  const blk = num(g.blk);
+  const fg3 = num(g.fg3);
+  const fg3a = num(g.fg3a);
+  const fga = num(g.fga);
+  const fgm = num(g.fgm);
+  const fta = num(g.fta);
+  const ftm = num(g.ftm);
+  const fg2a = num(g.fg2a);
+  const fg2m = num(g.fg2m);
+  const oreb = num(g.oreb);
+  const dreb = num(g.dreb);
+  const to = num(g.to);
+  const pf = num(g.pf);
   const attempt = /att|attempt/.test(s);
   if (s.includes("fantasy")) {
     if (g.fp != null && Number.isFinite(Number(g.fp))) return Number(g.fp);
-    if (g.pts == null && g.reb == null && g.ast == null) return null;
-    return +((pts + 1.2 * reb + 1.5 * ast + 3 * stl + 3 * blk - to).toFixed(1));
+    if (pts == null || reb == null || ast == null) return null;
+    return +((pts + 1.2 * reb + 1.5 * ast + 3 * (stl || 0) + 3 * (blk || 0) - (to || 0)).toFixed(1));
   }
-  if (s.includes("pts+rebs+asts") || s.includes("points+rebounds+assists")) return pts + reb + ast;
-  if (s.includes("pts+rebs") || s.includes("points+rebounds")) return pts + reb;
-  if (s.includes("pts+asts") || s.includes("points+assists")) return pts + ast;
-  if (s.includes("rebs+asts") || s.includes("rebounds+assists")) return reb + ast;
-  if (s.includes("stock") || ((s.includes("blk") || s.includes("block")) && (s.includes("stl") || s.includes("steal")))) return stl + blk;
+  if (s.includes("pts+rebs+asts") || s.includes("points+rebounds+assists")) return sum(pts, reb, ast);
+  if (s.includes("pts+rebs") || s.includes("points+rebounds")) return sum(pts, reb);
+  if (s.includes("pts+asts") || s.includes("points+assists")) return sum(pts, ast);
+  if (s.includes("rebs+asts") || s.includes("rebounds+assists")) return sum(reb, ast);
+  if (s.includes("stock") || ((s.includes("blk") || s.includes("block")) && (s.includes("stl") || s.includes("steal")))) return sum(stl, blk);
   if ((s.includes("3") || s.includes("three")) && attempt) return fg3a;
   if ((s.includes("free") || s.includes("ft")) && attempt) return fta;
   // Two-pointers (made vs attempts)
@@ -3462,9 +3574,9 @@ function parseCsvGrid(text) {
 }
 
 function parseNbaLogCsv(text) {
-  const lines = String(text || "").split(/\r?\n/);
-  if (!lines.length) return {};
-  const head = lines[0].split(",").map((h) => h.trim());
+  const rows = parseCsvGrid(text);
+  if (!rows.length) return {};
+  const head = rows[0].map((h) => h.trim());
   const idx = Object.fromEntries(head.map((h, i) => [h, i]));
   const need = ["PLAYER", "GAME DATE", "PTS", "REB", "AST"];
   if (need.some((k) => idx[k] == null)) return {};
@@ -3473,12 +3585,10 @@ function parseNbaLogCsv(text) {
     return Number.isFinite(n) ? n : null;
   };
   const map = new Map();
-  for (let i = 1; i < lines.length; i++) {
-    if (!lines[i]) continue;
-    const c = lines[i].split(",");
+  rows.slice(1).forEach((c) => {
     const name = c[idx.PLAYER];
     const date = c[idx["GAME DATE"]] || "";
-    if (!name || !nbaInSeason(date)) continue;
+    if (!name || !nbaInSeason(date)) return;
     const match = c[idx["MATCH UP"]] || "";
     const fgm = num(c[idx.FGM]);
     const fga = num(c[idx.FGA]);
@@ -3512,7 +3622,7 @@ function parseNbaLogCsv(text) {
     const key = normName(name);
     if (!map.has(key)) map.set(key, []);
     map.get(key).push(rec);
-  }
+  });
   const out = {};
   map.forEach((rows, key) => {
     rows.sort((a, b) => nbaDateKey(b.date) - nbaDateKey(a.date));
@@ -3553,6 +3663,7 @@ function parseNbaStatsCsv(text) {
     const rec = by.get(key) || {
       name, team: "", opp: "", pos: "", starter: false,
       injury: "", comment: "", dvpRank: "", dvpProj: null, headshot: "", min: 0, projMin: null, fp: null,
+      avgProjected: null, dvpAdjusted: null, totalProjection: null, underdogLine: null,
     };
     const pos = nbaPrimaryPos(posRaw);
     const slot = ["PG", "SG", "SF", "PF", "C"].includes(posRaw) ? posRaw : "";
@@ -3576,6 +3687,14 @@ function parseNbaStatsCsv(text) {
     if (Number.isFinite(pmin) && pmin > 0) rec.projMin = Math.max(rec.projMin || 0, pmin);
     const fp = Number(c[idx["Projected FP"]]);
     if (Number.isFinite(fp) && fp > 0 && (rec.fp == null || fp > rec.fp)) rec.fp = fp;
+    const avgP = Number(c[idx["Average Projected"]]);
+    if (Number.isFinite(avgP) && avgP > 0) rec.avgProjected = avgP;
+    const dvpA = Number(c[idx["DVP Adjusted"]]);
+    if (Number.isFinite(dvpA) && dvpA > 0) rec.dvpAdjusted = dvpA;
+    const totP = Number(c[idx["Total Projection"]]);
+    if (Number.isFinite(totP) && totP > 0) rec.totalProjection = totP;
+    const udL = Number(c[idx["Underdog Line"]]);
+    if (Number.isFinite(udL) && udL > 0) rec.underdogLine = udL;
     by.set(key, rec);
   });
   return [...by.values()];
@@ -3617,6 +3736,54 @@ async function loadNbaRoster() {
   state.nbaRosterLoading = false;
   refreshNbaViews();
   return state.nbaRoster;
+}
+
+
+async function loadNbaOnOff() {
+  if (state.nbaOnOff || state.nbaOnOffLoading) return state.nbaOnOff || [];
+  state.nbaOnOffLoading = true;
+  try {
+    const res = await fetch(NBA_ONOFF_CSV, { cache: "no-cache" });
+    if (!res.ok) throw new Error(String(res.status));
+    const rows = parseCsvGrid(await res.text());
+    if (!rows.length) { state.nbaOnOff = []; return state.nbaOnOff; }
+    const head = rows[0].map(h => h.trim());
+    const idx = Object.fromEntries(head.map((h,i)=>[h,i]));
+    state.nbaOnOff = rows.slice(1).map(c => ({
+      team: c[idx.TEAM] || "",
+      player: c[idx.PLAYER] || "",
+      teammate: c[idx.TEAMMATE] || "",
+      minOn: Number(c[idx.MIN_ON]) || 0,
+      fpOn: Number(c[idx.FP_ON]) || 0,
+      minOff: Number(c[idx.MIN_OFF]) || 0,
+      fpOff: Number(c[idx.FP_OFF]) || 0,
+    })).filter(r => r.teammate && r.minOn >= 20 && r.minOff >= 20);
+  } catch (_) { state.nbaOnOff = []; }
+  state.nbaOnOffLoading = false;
+  refreshNbaViews();
+  return state.nbaOnOff;
+}
+
+async function loadNbaStarters() {
+  if (state.nbaStarters || state.nbaStartersLoading) return state.nbaStarters || [];
+  state.nbaStartersLoading = true;
+  try {
+    const res = await fetch(NBA_STARTERS_CSV, { cache: "no-cache" });
+    if (!res.ok) throw new Error(String(res.status));
+    const rows = parseCsvGrid(await res.text());
+    if (!rows.length) { state.nbaStarters = []; return state.nbaStarters; }
+    const head = rows[0].map(h => h.trim());
+    const idx = Object.fromEntries(head.map((h,i)=>[h,i]));
+    state.nbaStarters = rows.slice(1).map(c => ({
+      team: c[idx.Team] || "",
+      pos: c[idx.Position] || "",
+      name: c[idx["Player Name"]] || "",
+      source: c[idx.Source] || "",
+    })).filter(r => r.name);
+  } catch (_) { state.nbaStarters = []; }
+  state.nbaStartersLoading = false;
+  refreshNbaViews();
+  return state.nbaStarters;
 }
 
 function nbaLogs(name) {
@@ -3764,8 +3931,9 @@ function nbaRecentHit(row, n) {
   let hits = 0, graded = 0;
   games.forEach((g) => {
     const v = nbaStatValue(g, row.stat);
-    if (v == null || v === line) return;
+    if (v == null) return;
     graded += 1;
+    if (v === line) return;
     if (over ? v > line : v < line) hits += 1;
   });
   if (!graded) return null;
@@ -4358,37 +4526,101 @@ function renderBets() {
   const grid = $("betsGrid");
   const empty = $("betsEmpty");
   const picks = state.picks || [];
-  const filter = $("betsBook");
-  if (filter) {
+
+  // Populate book filter
+  const bookFilter = $("betsBook");
+  if (bookFilter) {
     const keys = [];
     picks.forEach((p) => { if (p.bookKey && !keys.includes(p.bookKey)) keys.push(p.bookKey); });
     const current = state.betsBook || "all";
-    filter.innerHTML = `<option value="all">All books</option>` + keys.map((k) => {
+    bookFilter.innerHTML = `<option value="all">All books</option>` + keys.map((k) => {
       const name = BOOK_BY_KEY[k]?.name || k;
       return `<option value="${escapeHtml(k)}">${escapeHtml(name)}</option>`;
     }).join("");
     if (current !== "all" && !keys.includes(current)) state.betsBook = "all";
-    filter.value = state.betsBook || "all";
+    bookFilter.value = state.betsBook || "all";
   }
-  const rows = picks.map((p, i) => ({ p, i })).filter(({ p }) => state.betsBook === "all" || !state.betsBook || p.bookKey === state.betsBook);
+
+  // Populate sport filter
+  const sportFilter = $("betsSport");
+  if (sportFilter) {
+    const sports = [];
+    picks.forEach((p) => { if (p.sport && !sports.includes(p.sport)) sports.push(p.sport); });
+    sportFilter.innerHTML = `<option value="all">All sports</option>` + sports.map((s) => `<option value="${escapeHtml(s)}">${escapeHtml(s)}</option>`).join("");
+    sportFilter.value = state.betsSport || "all";
+  }
+
+  // Populate date filter
+  const dateFilter = $("betsDate");
+  if (dateFilter) {
+    const dates = [];
+    picks.forEach((p) => {
+      const d = p.when ? String(p.when).slice(0, 10) : "";
+      if (d && !dates.includes(d)) dates.push(d);
+    });
+    dates.sort();
+    dateFilter.innerHTML = `<option value="all">All dates</option>` + dates.map((d) => `<option value="${escapeHtml(d)}">${escapeHtml(d)}</option>`).join("");
+    dateFilter.value = state.betsDate || "all";
+  }
+
+  const typeFilter = $("betsType");
+  if (typeFilter) typeFilter.value = state.betsType || "all";
+  const groupChk = $("betsGroupGame");
+  if (groupChk) groupChk.checked = !!state.betsGroupGame;
+
+  let rows = picks.map((p, i) => ({ p, i }));
+
+  // Apply filters
+  rows = rows.filter(({ p }) => {
+    if (state.betsBook && state.betsBook !== "all" && p.bookKey !== state.betsBook) return false;
+    if (state.betsSport && state.betsSport !== "all" && p.sport !== state.betsSport) return false;
+    if (state.betsDate && state.betsDate !== "all") {
+      const d = p.when ? String(p.when).slice(0, 10) : "";
+      if (d !== state.betsDate) return false;
+    }
+    if (state.betsType && state.betsType !== "all") {
+      const meta = BOOK_BY_KEY[p.bookKey] || {};
+      if (state.betsType === "dfs" && !meta.dfs) return false;
+      if (state.betsType === "exchange" && !meta.exchange) return false;
+      if (state.betsType === "traditional" && (meta.dfs || meta.exchange)) return false;
+    }
+    return true;
+  });
+
   if (empty) empty.style.display = picks.length ? "none" : "block";
   if (!grid) return;
-  grid.innerHTML = rows.map(({ p, i }) => {
-    const sideClass = p.side === "Over" || p.side === "Yes" ? "over" : "under";
-    const meta = BOOK_BY_KEY[p.bookKey];
-    return `<article class="bet-card" data-player="${escapeHtml(p.player)}" data-eid="${escapeHtml(p.event_id || "")}" data-market="${escapeHtml(p.market || "")}" data-side="${escapeHtml(p.side || "")}">
-      <div class="who">${headshotTag(p.headshot)}<span>${escapeHtml(p.player)}</span></div>
-      <div class="play"><span class="tag ${sideClass}">${escapeHtml(p.side || "")}</span><span class="num">${p.line ?? ""}</span></div>
-      <div class="stat">${escapeHtml(p.stat || "")}</div>
-      <div class="where">${meta ? bookMark(meta, "sm") + " " : ""}${escapeHtml(p.book || "")}${p.price != null ? ` · ${american(p.price)}` : ""}</div>
-      <div class="where">${escapeHtml(p.sport || "")}${p.game ? ` · ${escapeHtml(p.game)}` : ""}${p.when ? ` · ${escapeHtml(fmtWhen(p.when))}` : ""}</div>
-      <button type="button" class="book-pick drop" data-bet-i="${i}">Remove</button>
-    </article>`;
-  }).join("");
-  if (!rows.length && picks.length) grid.innerHTML = `<div class="muted">No saved bets for that book.</div>`;
+
+  if (state.betsGroupGame) {
+    const byGame = new Map();
+    rows.forEach((item) => {
+      const g = item.p.game || "Other";
+      if (!byGame.has(g)) byGame.set(g, []);
+      byGame.get(g).push(item);
+    });
+    grid.innerHTML = [...byGame.entries()].map(([game, items]) => {
+      const cards = items.map(({ p, i }) => betCardHtml(p, i)).join("");
+      return `<div class="game-group"><div class="game-group-h">${escapeHtml(game)}</div>${cards}</div>`;
+    }).join("");
+  } else {
+    grid.innerHTML = rows.map(({ p, i }) => betCardHtml(p, i)).join("");
+  }
+
+  if (!rows.length && picks.length) grid.innerHTML = `<div class="muted">No saved bets match the current filters.</div>`;
   const shown = rows.length;
-  const note = state.betsBook && state.betsBook !== "all" ? ` · ${BOOK_BY_KEY[state.betsBook]?.name || state.betsBook}` : "";
-  $("count").textContent = `${shown} saved bet${shown === 1 ? "" : "s"}${note}`;
+  $("count").textContent = `${shown} saved bet${shown === 1 ? "" : "s"}`;
+}
+
+function betCardHtml(p, i) {
+  const sideClass = p.side === "Over" || p.side === "Yes" ? "over" : "under";
+  const meta = BOOK_BY_KEY[p.bookKey];
+  return `<article class="bet-card" data-player="${escapeHtml(p.player)}" data-eid="${escapeHtml(p.event_id || "")}" data-market="${escapeHtml(p.market || "")}" data-side="${escapeHtml(p.side || "")}">
+    <div class="who">${headshotTag(p.headshot)}<span>${escapeHtml(p.player)}</span></div>
+    <div class="play"><span class="tag ${sideClass}">${escapeHtml(p.side || "")}</span><span class="num">${p.line ?? ""}</span></div>
+    <div class="stat">${escapeHtml(p.stat || "")}</div>
+    <div class="where">${meta ? bookMark(meta, "sm") + " " : ""}${escapeHtml(p.book || "")}${p.price != null ? ` · ${american(p.price)}` : ""}</div>
+    <div class="where">${escapeHtml(p.sport || "")}${p.game ? ` · ${escapeHtml(p.game)}` : ""}${p.when ? ` · ${escapeHtml(fmtWhen(p.when))}` : ""}</div>
+    <button type="button" class="book-pick drop" data-bet-i="${i}">Remove</button>
+  </article>`;
 }
 
 function dfsPostedLine(row, book) {
@@ -5088,6 +5320,86 @@ function nameKey(s) {
   return String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 }
 
+function propTypeRank(stat) {
+  const s = String(stat || "").toLowerCase().trim();
+  const tests = [
+    [/fantasy/, 40],
+    [/pts\s*\+\s*rebs?\s*\+\s*asts?|points\s*\+\s*rebounds\s*\+\s*assists|\bpra\b/, 50],
+    [/pts\s*\+\s*rebs?|points\s*\+\s*rebounds/, 60],
+    [/pts\s*\+\s*asts?|points\s*\+\s*assists/, 70],
+    [/rebs?\s*\+\s*asts?|rebounds\s*\+\s*assists/, 80],
+    [/offensive rebound|\boreb\b|off\.?\s*reb/, 200],
+    [/defensive rebound|\bdreb\b|def\.?\s*reb/, 210],
+    [/^points$|^pts$|player points/, 0],
+    [/^rebounds?$|^rebs?$|^reb$|total rebounds/, 10],
+    [/^assists?$|^asts?$|^ast$/, 20],
+    [/three|3[- ]?point|3pm|threes|made threes/, 45],
+    [/steal/, 90],
+    [/block/, 100],
+    [/turnover/, 110],
+    [/double[- ]?double/, 120],
+    [/triple[- ]?double/, 130],
+    [/pass(?:ing)? (?:yards|yds)|pass yds/, 0],
+    [/rush(?:ing)? (?:yards|yds)|rush yds/, 10],
+    [/receiv(?:ing)? (?:yards|yds)|rec yds/, 20],
+    [/^receptions?$|^recs?$/, 25],
+    [/anytime|any time/, 35],
+    [/pass(?:ing)? td/, 45],
+    [/rush(?:ing)? \+ rec|rush\s*\+\s*rec/, 55],
+    [/completion/, 65],
+    [/interception/, 75],
+    [/pass att|pass attempt/, 85],
+    [/rush att|carries|rush attempt/, 95],
+    [/target/, 105],
+    [/sack/, 115],
+    [/tackle/, 125],
+    [/goal|shot|sog|save/, 140],
+  ];
+  for (const [re, rank] of tests) {
+    if (re.test(s)) return rank;
+  }
+  return 500;
+}
+
+function ordinal(n) {
+  const v = n % 100;
+  if (v >= 11 && v <= 13) return `${n}th`;
+  return `${n}${["th", "st", "nd", "rd"][n % 10] || "th"}`;
+}
+
+function betContextFoot(focus) {
+  const bits = [];
+  if (focus.pp_tier && focus.pp_tier !== "Standard") bits.push(escapeHtml(focus.pp_tier));
+  else if (!focus.pp_tier && focus.popupBook) bits.push(escapeHtml(BOOK_BY_KEY[focus.popupBook]?.name || focus.popupBook));
+  const sport = sportOf(focus);
+  if (sport === "NBA") {
+    const roster = nbaRosterOf(focus.player);
+    const mins = roster?.projMin || roster?.min;
+    if (mins) bits.push(`${Math.round(mins)} min${roster?.projMin ? "" : " avg"}`);
+    const dvp = nbaDvpFor(focus);
+    if (dvp?.rank) {
+      const n = Number(dvp.rank);
+      const cls = n <= 10 ? "snap-up" : n >= 21 ? "snap-down" : "";
+      const pos = dvp.pos || roster?.pos || "";
+      bits.push(`<span class="${cls}">${escapeHtml(dvp.opp || "Opp")} allows the ${ordinal(n)} most fantasy points${pos ? ` to ${escapeHtml(pos)}` : ""}</span>`);
+    } else if (dvp?.board?.pts?.rank) {
+      const n = Number(dvp.board.pts.rank);
+      const of = Number(dvp.board.pts.of) || 30;
+      const cls = n <= Math.ceil(of / 3) ? "snap-up" : n > Math.ceil((of * 2) / 3) ? "snap-down" : "";
+      bits.push(`<span class="${cls}">${escapeHtml(dvp.opp || "Opp")} allows the ${ordinal(n)} most fantasy points to ${escapeHtml(dvp.pos || "")}</span>`);
+    }
+  } else {
+    const d = dvpFor(focus);
+    if (d?.rank) {
+      const n = Number(d.rank);
+      const of = Number(d.of) || 32;
+      const cls = n <= 10 ? "snap-up" : n >= Math.ceil(of * 0.7) ? "snap-down" : "";
+      bits.push(`<span class="${cls}">${escapeHtml(d.opp)} allows the ${ordinal(n)} most to ${escapeHtml(d.pos)}</span>`);
+    }
+  }
+  return bits.join(" · ");
+}
+
 function standardishLines(rows) {
   const best = new Map();
   (rows || []).forEach((r) => {
@@ -5369,9 +5681,7 @@ function propMark(v, focus) {
   const ln = Number(focus?.line);
   if (v == null || !Number.isFinite(ln)) return "";
   if (Number(v) === ln) return "pct";
-  const over = String(focus?.side || "Over").toLowerCase() !== "under";
-  const hit = over ? Number(v) > ln : Number(v) < ln;
-  return hit ? "pct good" : "pct bad";
+  return Number(v) > ln ? "pct good" : "pct bad";
 }
 
 function nbaLogBlock(name, focus) {
@@ -5635,7 +5945,8 @@ function openPlayerPopup(player, eventId, market, side, line, book) {
   const bookKeys = unique([...Object.keys(focus.books || {}), ...Object.keys(oppRow?.books || {})]).sort();
   const dfs = Object.entries(focus.dfs || {});
   const oppDfs = Object.entries(oppRow?.dfs || {});
-  const others = standardishLines(mine.filter((r) => !(r.event_id === focus.event_id && r.stat === focus.stat && r.side === focus.side)));
+  const others = standardishLines(mine.filter((r) => !(r.event_id === focus.event_id && r.stat === focus.stat && r.side === focus.side)))
+    .sort((a, b) => propTypeRank(a.stat) - propTypeRank(b.stat) || String(a.stat).localeCompare(String(b.stat)));
   const meta = intelPlayer(player);
   const rosterNow = sportOf(focus) === "NBA" ? nbaRosterOf(player) : null;
   if (rosterNow) {
@@ -5686,7 +5997,7 @@ function openPlayerPopup(player, eventId, market, side, line, book) {
       </div>
       <button type="button" class="popup-x" id="popupClose" aria-label="Close">✕</button>
     </div>
-    <div class="popup-bet ${edge != null && edge >= 0 ? "up" : edge != null ? "down" : ""}">
+    <div class="popup-bet ${focus.side === "Over" || focus.side === "Yes" ? "over" : focus.side === "Under" || focus.side === "No" ? "under" : ""}">
       <div class="bet-kicker">This bet${(() => { const o = viewOffer(focus); const meta = BOOK_BY_KEY[o.bookKey]; return meta ? ` · ${meta.name}` : ""; })()}</div>
       <div class="bet-hero">
         <div class="bet-main">
@@ -5714,9 +6025,7 @@ function openPlayerPopup(player, eventId, market, side, line, book) {
         </div>
       </div>
       ${nbaFormNote(focus)}
-      <div class="bet-foot">
-        <div class="bet-sub">${focus.pp_tier ? escapeHtml(focus.pp_tier) : (focus.popupBook ? escapeHtml(BOOK_BY_KEY[focus.popupBook]?.name || focus.popupBook) : "Open line")}${matchup(focus) ? ` · ${escapeHtml(matchup(focus))}` : ""}</div>
-      </div>
+      ${(() => { const foot = betContextFoot(focus); return foot ? `<div class="bet-foot"><div class="bet-sub">${foot}</div></div>` : ""; })()}
     </div>
     ${propChips ? `<div class="prop-switch"><span>Also</span><div class="prop-track">${propChips}</div><button type="button" class="also-more" data-also-more aria-label="Show more bets">›</button></div>` : ""}
     <div class="pop-tabs">
@@ -5725,6 +6034,7 @@ function openPlayerPopup(player, eventId, market, side, line, book) {
       <button type="button" class="pop-tab" data-pop-tab="log">Game log</button>
       <button type="button" class="pop-tab" data-pop-tab="usage">Usage</button>
       <button type="button" class="pop-tab" data-pop-tab="dvp">DVP</button>
+      <button type="button" class="pop-tab" data-pop-tab="projections">Projections</button>
       <button type="button" class="pop-tab" data-pop-tab="lines">Lines</button>
     </div>
     <div class="pop-body">
@@ -5733,12 +6043,12 @@ function openPlayerPopup(player, eventId, market, side, line, book) {
     ${injBlock}
     <div class="bet-desk">
       <div class="popup-stat sum-card">${betSummary(focus, chartRecs, oppRow)}</div>
-      <div class="bet-recent">${renderSplitChart(focus, chartRecs) || `<div class="muted">${sportOf(focus) === "NBA" ? (state.nbaLogLoading ? "Loading the 2026-27 game log…" : "No 2026-27 games for this stat yet.") : "No recent games for this stat yet."}</div>`}</div>
+      <div class="bet-recent">${renderSplitChart(focus, chartRecs, "recent") || `<div class="muted">${sportOf(focus) === "NBA" ? (state.nbaLogLoading ? "Loading the 2026-27 game log…" : "No 2026-27 games for this stat yet.") : "No recent games for this stat yet."}</div>`}</div>
     </div>
     ${newsNote}
     </div>
     <div class="pop-pane" data-pop-pane="chart" hidden>
-    ${renderSplitChart(focus, chartRecs) || `<div class="muted">${sportOf(focus) === "NBA" ? (state.nbaLogLoading ? "Loading the 2026-27 game log…" : "No 2026-27 games for this stat yet.") : "No chart for this stat yet."}</div>`}
+    ${renderSplitChart(focus, chartRecs, "full") || `<div class="muted">${sportOf(focus) === "NBA" ? (state.nbaLogLoading ? "Loading the 2026-27 game log…" : "No 2026-27 games for this stat yet.") : "No chart for this stat yet."}</div>`}
     </div>
     <div class="pop-pane" data-pop-pane="log" hidden>
     ${logBlock}
@@ -5774,6 +6084,9 @@ function openPlayerPopup(player, eventId, market, side, line, book) {
         <div class="corr-why">${soft ? "Soft matchup (top 10 allowed)." : "Tougher matchup."}</div>
       </div>`;
     })()}
+    </div>
+    <div class="pop-pane" data-pop-pane="projections" hidden>
+    ${sportOf(focus) === "NBA" ? renderProjectionsChart(focus) + onOffHtml(focus) : `<div class="muted">Projections are available for NBA only.</div>`}
     </div>
     <div class="pop-pane" data-pop-pane="lines" hidden>
     ${newsBlock}
@@ -6224,6 +6537,8 @@ async function loadData() {
     if (sportEarly === "nba" || sportEarly === "all") {
       loadNbaLogs();
       loadNbaRoster();
+      loadNbaOnOff();
+      loadNbaStarters();
     }
     const sport = sportEarly;
     state.sport = sport;
@@ -6325,6 +6640,22 @@ document.addEventListener("click", (e) => {
 
 $("betsBook")?.addEventListener("change", () => {
   state.betsBook = $("betsBook").value || "all";
+  renderBets();
+});
+$("betsSport")?.addEventListener("change", () => {
+  state.betsSport = $("betsSport").value || "all";
+  renderBets();
+});
+$("betsDate")?.addEventListener("change", () => {
+  state.betsDate = $("betsDate").value || "all";
+  renderBets();
+});
+$("betsType")?.addEventListener("change", () => {
+  state.betsType = $("betsType").value || "all";
+  renderBets();
+});
+$("betsGroupGame")?.addEventListener("change", () => {
+  state.betsGroupGame = $("betsGroupGame").checked;
   renderBets();
 });
 
