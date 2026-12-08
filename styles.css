@@ -1036,3 +1036,28 @@ th[data-key="line"], td.line-cell, td.line-stack {
   .bet-actions { flex-direction: row; width: 100%; }
   .bet-actions .like-btn { width: auto; flex: 1; }
 }
+
+.proj-chart { position: relative; margin: 12px 0 8px; }
+.proj-bars {
+  display: flex; align-items: flex-end; justify-content: space-around;
+  gap: 10px; position: relative; z-index: 1;
+}
+.proj-col { display: flex; flex-direction: column; align-items: center; flex: 1; min-width: 0; }
+.proj-val { font-size: 13px; font-weight: 700; margin-bottom: 4px; color: #e6edf5; }
+.proj-lab { font-size: 11px; color: #8b9bb4; margin-top: 6px; text-align: center; }
+.proj-bar {
+  width: 100%; max-width: 48px; background: #5a6575; border-radius: 4px 4px 0 0;
+  min-height: 8px;
+}
+.proj-bar.good { background: #2ecc71; }
+.proj-bar.line { background: #7f8c9b; }
+.proj-line {
+  position: absolute; left: 0; right: 0; border-top: 2px dashed #e7b549;
+  z-index: 2; pointer-events: none;
+}
+
+.game-group { margin-bottom: 16px; }
+.game-group-h {
+  font-size: 13px; font-weight: 700; color: #c5d0e0;
+  padding: 6px 0 4px; border-bottom: 1px solid var(--line); margin-bottom: 8px;
+}
