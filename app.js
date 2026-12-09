@@ -1232,15 +1232,35 @@ function renderSplitChart(focus, recs, mode) {
       ${barHtml}`;
   }
   const season = splits.all?.n ? splits.all : null;
-  return `<h4 class="popup-h">Season, home, away</h4>
+  const showAll = !!state.popupChartAll;
+  const limited = showAll ? bars : bars.slice(0, 5);
+  const limitedHtml = limited.length ? `<div class="chart-row">
+    <div class="log-bars" style="--slots:${Math.max(limited.length, 1)}">
+      ${limited.map((b) => {
+        const hPx = b.v == null ? 4 : Math.max(8, Math.round((Number(b.v) / maxV) * trackH));
+        return `<div class="log-col" title="${escapeHtml(b.lab)} vs ${escapeHtml(b.g.opp || "")}: ${b.v ?? "—"}">
+          <div class="log-val ${b.cls}">${b.v == null ? "—" : b.v}</div>
+          <div class="log-track">
+            ${ln != null ? `<i class="log-line" style="bottom:${linePx}px"></i>` : ""}
+            <b class="log-bar ${b.cls}" style="height:${hPx}px"></b>
+          </div>
+          <div class="log-lab">${escapeHtml(b.lab)}</div>
+          <div class="log-opp">${escapeHtml(b.g.opp || "")}</div>
+        </div>`;
+      }).join("")}
+    </div>
+  </div>` : "";
+  return `<h4 class="popup-h">${showAll ? "Every game" : "Last 5 games"}</h4>
+    ${note}
+    ${limitedHtml}
+    ${all.length > 5 ? `<button type="button" class="book-pick" data-chart-more="${showAll ? "less" : "more"}" style="margin-top:8px">${showAll ? "Show last 5" : "Show more games"}</button>` : ""}
+    <h4 class="popup-h" style="margin-top:14px">Season, home, away</h4>
     <div class="hit-grid">
       ${card(season ? `${currentSeason()} (${season.n})` : "Season", season)}
       ${card("Home", splits.home)}
       ${card("Away", splits.away)}
       ${oppSplit ? card(oppSplit.label, oppSplit) : card("vs opponent", null, "No prior meeting in these logs")}
-    </div>
-    ${all.length > 5 ? `<h4 class="popup-h">Last 5 games</h4>${note}${barHtml}` : ""}
-    ${all.length > 5 ? `<button type="button" class="book-pick" data-chart-more style="margin-top:8px">Show more games</button>` : ""}`;
+    </div>`;
 }
 
 function bookMark(book, size) {
@@ -5465,8 +5485,9 @@ function contextLog(recs, focus) {
   const rushOn = true;
   const recOn = fam === "rec" || fam === "mix" || ["WR", "TE", "RB", "FB", "HB"].includes(pos);
   const catchPct = (g) => (g.tgt ? Math.round((Number(g.rec || 0) / g.tgt) * 100) : null);
+  const search = `<input type="search" class="log-q" placeholder="Search opponent…" style="margin:0 0 8px;width:200px;padding:6px 10px;background:var(--panel);border:1px solid var(--line);border-radius:8px;color:var(--text);" />`;
   const groups = [`<th class="grp" colspan="4">Fantasy / game</th>`];
-  const sub = ["<th>Week</th><th>Prop</th><th>Fpts</th><th>Matchup</th>"];
+  const sub = [`<th data-sort="week">Week</th><th data-sort="prop">Prop</th><th data-sort="fpts">Fpts</th><th data-sort="opp">Matchup</th>`];
   if (passOn) { groups.push(`<th class="grp" colspan="5">Passing</th>`); sub.push("<th>Cmp</th><th>Att</th><th>Yds</th><th>TD</th><th>INT</th>"); }
   if (recOn) { groups.push(`<th class="grp" colspan="7">Receiving</th>`); sub.push("<th>Rec</th><th>Tar</th><th>Yds</th><th>TD</th><th>Tgt%</th><th>Catch%</th><th>Rte%</th>"); }
   if (rushOn) { groups.push(`<th class="grp" colspan="4">Rushing</th>`); sub.push("<th>Att</th><th>Yds</th><th>Avg</th><th>TD</th>"); }
@@ -6071,8 +6092,8 @@ function openPlayerPopup(player, eventId, market, side, line, book) {
     <div class="bet-desk">
       <div class="popup-stat sum-card">${betSummary(focus, chartRecs, oppRow)}</div>
       <div class="bet-recent">
-        ${renderSplitChart(focus, chartRecs, "splits") || ""}
         ${renderSplitChart(focus, chartRecs, "recent") || `<div class="muted">${sportOf(focus) === "NBA" ? (state.nbaLogLoading ? "Loading the 2026-27 game log…" : "No 2026-27 games for this stat yet.") : "No recent games for this stat yet."}</div>`}
+        ${renderSplitChart(focus, chartRecs, "splits") || ""}
       </div>
     </div>
     ${newsNote}
@@ -6176,6 +6197,37 @@ function openPlayerPopup(player, eventId, market, side, line, book) {
   requestAnimationFrame(() => {
     fitAlsoRow();
     requestAnimationFrame(fitAlsoRow);
+    const logQ = $("popupCard")?.querySelector(".log-q");
+    if (logQ) {
+      logQ.oninput = () => {
+        const q = logQ.value.trim().toLowerCase();
+        $("popupCard")?.querySelectorAll(".popup-logs tbody tr").forEach((tr) => {
+          const txt = tr.textContent.toLowerCase();
+          tr.style.display = !q || txt.includes(q) ? "" : "none";
+        });
+      };
+    }
+    $("popupCard")?.querySelectorAll("[data-sort]").forEach((th) => {
+      th.style.cursor = "pointer";
+      th.onclick = () => {
+        const table = th.closest("table");
+        const tbody = table?.querySelector("tbody");
+        if (!tbody) return;
+        const col = [...th.parentElement.children].indexOf(th);
+        const asc = th.dataset.dir !== "asc";
+        th.dataset.dir = asc ? "asc" : "desc";
+        const rows = [...tbody.querySelectorAll("tr")];
+        rows.sort((a, b) => {
+          const av = a.children[col]?.textContent.trim() || "";
+          const bv = b.children[col]?.textContent.trim() || "";
+          const an = parseFloat(av.replace(/[^0-9.-]/g, ""));
+          const bn = parseFloat(bv.replace(/[^0-9.-]/g, ""));
+          if (Number.isFinite(an) && Number.isFinite(bn)) return asc ? an - bn : bn - an;
+          return asc ? av.localeCompare(bv) : bv.localeCompare(av);
+        });
+        rows.forEach((r) => tbody.appendChild(r));
+      };
+    });
   });
   setTimeout(fitAlsoRow, 60);
 }
