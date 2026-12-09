@@ -5511,6 +5511,7 @@ function contextLog(recs, focus) {
   };
   return `<div class="dfs-wrap">
     <div class="popup-h">Recent games</div>
+    ${search}
     <div class="log-scroll"><table class="popup-table popup-logs dfs-log">
       <thead><tr>${groups.join("")}</tr><tr>${sub.join("")}</tr></thead>
       <tbody>${[...recs].reverse().map(row).join("")}</tbody>
