@@ -5263,7 +5263,7 @@ function betSummary(focus, recs, oppRow) {
   const shown = Number.isFinite(lineN) ? lineN : (lineShown ?? "");
   const avg = l5 ? Number(l5.avg) : NaN;
   const avgWord = Number.isFinite(avg) && Number.isFinite(lineN) ? (avg > lineN ? "above" : avg < lineN ? "below" : "right on") : "";
-  const kicker = edge == null ? "No edge yet" : !good ? "Skip this" : recentCold ? "Recent games disagree" : thin ? "Thin edge" : "Play";
+  const kicker = edge == null ? "No sheet price" : !good ? "Weak" : recentCold ? "Mixed" : thin ? "Lean" : "Strong";
   const rows = [];
   rows.push(`<div class="sum-kicker${recentCold || !good ? " warn" : ""}">${kicker}</div>`);
   rows.push(`<p><b>The bet:</b> ${escapeHtml(focus.player)} ${escapeHtml(focus.side || "")} ${shown ?? ""} ${escapeHtml(focus.stat)} · ${escapeHtml(matchup(focus) || "this game")}.</p>`);
@@ -5300,32 +5300,31 @@ function betSummary(focus, recs, oppRow) {
   const avgBit = avgWord && avgWord !== "right on" ? `, but the average (${l5?.avg}) is ${avgWord} ${shown}` : "";
   let whatMain = "";
   let whatSub = "";
-  if (!good && recentHot && l5) {
-    whatMain = `Skip the ${sideWord}.`;
-    whatSub = cash == null
-      ? `He was ${sideWord} ${shown} in ${l5.hits} of his last ${l5.n}${avgBit}. There is no hit rate on this number.`
-      : `He was ${sideWord} ${shown} in ${l5.hits} of his last ${l5.n}${avgBit}. The price is still bad.`;
-  } else if (!good && recentCold && l5) {
-    whatMain = `Skip the ${sideWord}.`;
-    whatSub = `${l5.n - l5.hits} of his last ${l5.n} went ${otherWord} ${shown}${cash == null ? "." : ", and the hit rate is too low."}`;
-  } else if (!good && edge != null) {
-    whatMain = `Skip the ${sideWord}.`;
-    whatSub = "The chance of hitting is too low for this price.";
+  const l10Hit = splits?.L10?.hit;
+  const formSupport = recentHot && (l10Hit == null || l10Hit >= 45);
+  const formAgainst = recentCold || (l10Hit != null && l10Hit < 40);
+
+  if (good && formSupport && !thin) {
+    whatMain = `Strong ${sideWord}.`;
+    whatSub = `Sheet edge is positive and recent games support the ${sideWord}.`;
+  } else if (good && !formAgainst) {
+    whatMain = `Lean ${sideWord}.`;
+    whatSub = thin ? "Edge is thin but the recent form does not fight it." : "Price is fine. Recent games are mixed or light.";
+  } else if (good && formAgainst) {
+    whatMain = `Pass.`;
+    whatSub = `Price is ok, but recent games lean the other way${l5 ? ` (${l5.n - l5.hits} of last ${l5.n} went ${otherWord})` : ""}.`;
+  } else if (!good && formAgainst) {
+    whatMain = `Avoid.`;
+    whatSub = `Hit rate is low and recent games do not support the ${sideWord}.`;
+  } else if (!good && formSupport) {
+    whatMain = `Pass.`;
+    whatSub = `Recent form looks ok, but the sheet price is not good enough${avgBit}.`;
   } else if (edge == null && l5?.n) {
     whatMain = "No sheet price.";
     whatSub = `${l5.hits} of his last ${l5.n} were ${sideWord} ${shown}${avgWord ? `. Average is ${avgWord} ${shown}` : ""}.`;
-  } else if (thin && good) {
-    whatMain = "Thin edge.";
-    whatSub = "The number is close to a coin flip.";
-  } else if (good && recentCold && l5) {
-    whatMain = `Lean the ${sideWord}.`;
-    whatSub = `Price is ok, but ${l5.n - l5.hits} of his last ${l5.n} went ${otherWord} ${shown}.`;
-  } else if (good) {
-    whatMain = `Play the ${sideWord}.`;
-    whatSub = "The price and the recent games agree.";
-  } else if (edge != null && edge > -2) {
-    whatMain = `Lean the ${sideWord}.`;
-    whatSub = "Edge is small. Recent games are the tiebreaker.";
+  } else {
+    whatMain = "Pass.";
+    whatSub = "Not enough of a signal either way.";
   }
   if (whatMain) {
     rows.push(`<div class="what-box"><b>WHAT TO DO</b><div class="what-main">${escapeHtml(whatMain)}</div><div class="what-sub">${escapeHtml(whatSub)}</div></div>`);
