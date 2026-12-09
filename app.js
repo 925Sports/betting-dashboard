@@ -1255,6 +1255,7 @@ function renderSplitChart(focus, recs, mode) {
     ${limitedHtml}
     ${all.length > 5 ? `<button type="button" class="book-pick" data-chart-more="${showAll ? "less" : "more"}" style="margin-top:8px">${showAll ? "Show last 5" : "Show more games"}</button>` : ""}
     <h4 class="popup-h" style="margin-top:14px">Season, home, away</h4>
+    <button type="button" class="splits-toggle">Show splits</button>
     <div class="hit-grid">
       ${card(season ? `${currentSeason()} (${season.n})` : "Season", season)}
       ${card("Home", splits.home)}
@@ -5080,6 +5081,10 @@ function playerCards(rows) {
   }).join("");
 }
 
+if (window.innerWidth <= 800 && !localStorage.getItem("layout")) {
+  state.layout = "cards";
+  document.querySelectorAll(".layout-btn").forEach((b) => b.classList.toggle("on", b.dataset.layout === "cards"));
+}
 document.querySelectorAll(".layout-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
     const mode = btn.dataset.layout === "cards" ? "cards" : "table";
@@ -6364,6 +6369,44 @@ $("popup")?.addEventListener("click", (e) => {
   $("popupCard")?.querySelectorAll("[data-pop-pane]").forEach((p) => { p.hidden = p.dataset.popPane !== name; });
 });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePopup(); });
+
+// Mobile filter toggle
+if (window.innerWidth <= 800) {
+  const filters = document.querySelector(".filters");
+  if (filters && !document.querySelector(".filter-toggle")) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "filter-toggle";
+    btn.textContent = "Filters";
+    btn.onclick = () => filters.classList.toggle("open");
+    filters.parentElement.insertBefore(btn, filters);
+  }
+}
+
+// Mobile splits collapse + swipe on popup tabs
+document.addEventListener("click", (e) => {
+  const st = e.target.closest(".splits-toggle");
+  if (st) {
+    const grid = st.nextElementSibling;
+    if (grid?.classList.contains("hit-grid")) grid.classList.toggle("open");
+  }
+});
+let touchStartX = 0;
+document.addEventListener("touchstart", (e) => {
+  const tabs = e.target.closest(".pop-tabs");
+  if (tabs) touchStartX = e.touches[0].clientX;
+}, { passive: true });
+document.addEventListener("touchend", (e) => {
+  if (!touchStartX) return;
+  const dx = e.changedTouches[0].clientX - touchStartX;
+  touchStartX = 0;
+  if (Math.abs(dx) < 40) return;
+  const tabs = [...document.querySelectorAll(".pop-tab")];
+  const on = tabs.findIndex((t) => t.classList.contains("on"));
+  if (on < 0) return;
+  const next = dx < 0 ? tabs[on + 1] : tabs[on - 1];
+  if (next) next.click();
+}, { passive: true });
 
 function hideFlagTip() {
   const tip = $("flagTip");
