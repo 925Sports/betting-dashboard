@@ -1216,6 +1216,16 @@ function renderSplitChart(focus, recs, mode) {
     </div>
   </div>` : "";
   const note = `<div class="split-note">Green is over the line. Red is under it. Gray is a push. Left bar is the most recent game.</div>`;
+  if (mode === "splits") {
+    const season = splits.all?.n ? splits.all : null;
+    return `<h4 class="popup-h">Season, home, away</h4>
+      <div class="hit-grid">
+        ${card(season ? `${currentSeason()} (${season.n})` : "Season", season)}
+        ${card("Home", splits.home)}
+        ${card("Away", splits.away)}
+        ${oppSplit ? card(oppSplit.label, oppSplit) : card("vs opponent", null, "No prior meeting in these logs")}
+      </div>`;
+  }
   if (!full) {
     return `<h4 class="popup-h">Last 5 vs ${escapeHtml(focus.side || "")} ${focus.line ?? ""} ${escapeHtml(focus.stat || "")}</h4>
       ${note}
@@ -1229,7 +1239,8 @@ function renderSplitChart(focus, recs, mode) {
       ${card("Away", splits.away)}
       ${oppSplit ? card(oppSplit.label, oppSplit) : card("vs opponent", null, "No prior meeting in these logs")}
     </div>
-    ${all.length > 5 ? `<h4 class="popup-h">Every game in the log</h4>${note}${barHtml}` : ""}`;
+    ${all.length > 5 ? `<h4 class="popup-h">Last 5 games</h4>${note}${barHtml}` : ""}
+    ${all.length > 5 ? `<button type="button" class="book-pick" data-chart-more style="margin-top:8px">Show more games</button>` : ""}`;
 }
 
 function bookMark(book, size) {
@@ -6059,7 +6070,10 @@ function openPlayerPopup(player, eventId, market, side, line, book) {
     ${injBlock}
     <div class="bet-desk">
       <div class="popup-stat sum-card">${betSummary(focus, chartRecs, oppRow)}</div>
-      <div class="bet-recent">${renderSplitChart(focus, chartRecs, "recent") || `<div class="muted">${sportOf(focus) === "NBA" ? (state.nbaLogLoading ? "Loading the 2026-27 game log…" : "No 2026-27 games for this stat yet.") : "No recent games for this stat yet."}</div>`}</div>
+      <div class="bet-recent">
+        ${renderSplitChart(focus, chartRecs, "splits") || ""}
+        ${renderSplitChart(focus, chartRecs, "recent") || `<div class="muted">${sportOf(focus) === "NBA" ? (state.nbaLogLoading ? "Loading the 2026-27 game log…" : "No 2026-27 games for this stat yet.") : "No recent games for this stat yet."}</div>`}
+      </div>
     </div>
     ${newsNote}
     </div>
