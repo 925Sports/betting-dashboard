@@ -1079,20 +1079,25 @@ function onOffHtml(focus) {
   const team = roster?.team || "";
   const projMin = roster?.projMin || roster?.min || 30;
   const name = focus.player;
+  const stat = String(focus.stat || "").toLowerCase();
 
-  // On/Off
+  // Map prop to on/off columns
+  let onKey = "fpOn", offKey = "fpOff";
+  if (/point|pts/.test(stat) && !/rebs?|asts?|\+/.test(stat)) { onKey = "ptsOn"; offKey = "ptsOff"; }
+  else if (/rebound|rebs?/.test(stat) && !/\+/.test(stat)) { onKey = "rebOn"; offKey = "rebOff"; }
+  else if (/assist|asts?/.test(stat) && !/\+/.test(stat)) { onKey = "astOn"; offKey = "astOff"; }
+  else if (/3[- ]?pt|three|threes|3pm/.test(stat)) { onKey = "fg3mOn"; offKey = "fg3mOff"; }
+
   const pairs = (state.nbaOnOff || []).filter(r => 
     normName(r.teammate) === normName(name) && (!team || r.team === team)
   );
-  if (!pairs.length) {
-    return `<div class="muted">No on/off pairs with ≥20 min on and off for this player (nba_onoff.csv).</div>`;
-  }
+  if (!pairs.length) return "";
   const onMin = pairs.reduce((s,r) => s + r.minOn, 0);
-  const onFp = pairs.reduce((s,r) => s + r.fpOn, 0);
+  const onStat = pairs.reduce((s,r) => s + (r[onKey] || 0), 0);
   const offMin = pairs.reduce((s,r) => s + r.minOff, 0);
-  const offFp = pairs.reduce((s,r) => s + r.fpOff, 0);
-  const onRate = onMin ? onFp / onMin : 0;
-  const offRate = offMin ? offFp / offMin : 0;
+  const offStat = pairs.reduce((s,r) => s + (r[offKey] || 0), 0);
+  const onRate = onMin ? onStat / onMin : 0;
+  const offRate = offMin ? offStat / offMin : 0;
   const onProj = +(onRate * projMin).toFixed(1);
   const offProj = +(offRate * projMin).toFixed(1);
 
@@ -1120,12 +1125,12 @@ function onOffHtml(focus) {
     </tr>`).join("")}</tbody></table>` : "";
 
   return `<div class="popup-stat" style="margin:10px 0">
-    <b>On/Off Court</b> (nba_onoff.csv) · proj min ${projMin.toFixed(0)}
+    <b>On/Off Court</b> · proj min ${projMin.toFixed(0)}
     <div>On court proj: <b>${onProj}</b> · Off court proj: <b>${offProj}</b></div>
   </div>
   ${table(helps, "Helps when on")}
   ${table(hurts, "Hurts when on")}
-  <div class="corr-why" style="margin-top:6px">Positive diff = higher rate with the star on the court. Sources: nba_onoff.csv.</div>`;
+  <div class="corr-why" style="margin-top:6px">Positive diff = higher rate with the star on the court. </div>`;
 }
 
 function renderProjectionsChart(focus) {
@@ -3749,14 +3754,23 @@ async function loadNbaOnOff() {
     if (!rows.length) { state.nbaOnOff = []; return state.nbaOnOff; }
     const head = rows[0].map(h => h.trim());
     const idx = Object.fromEntries(head.map((h,i)=>[h,i]));
+    const num = (k) => Number(c[idx[k]]) || 0;
     state.nbaOnOff = rows.slice(1).map(c => ({
       team: c[idx.TEAM] || "",
       player: c[idx.PLAYER] || "",
       teammate: c[idx.TEAMMATE] || "",
-      minOn: Number(c[idx.MIN_ON]) || 0,
-      fpOn: Number(c[idx.FP_ON]) || 0,
-      minOff: Number(c[idx.MIN_OFF]) || 0,
-      fpOff: Number(c[idx.FP_OFF]) || 0,
+      minOn: num("MIN_ON"),
+      minOff: num("MIN_OFF"),
+      fpOn: num("FP_ON"),
+      fpOff: num("FP_OFF"),
+      ptsOn: num("PTS_ON"),
+      ptsOff: num("PTS_OFF"),
+      rebOn: num("REB_ON"),
+      rebOff: num("REB_OFF"),
+      astOn: num("AST_ON"),
+      astOff: num("AST_OFF"),
+      fg3mOn: num("FG3M_ON"),
+      fg3mOff: num("FG3M_OFF"),
     })).filter(r => r.teammate && r.minOn >= 20 && r.minOff >= 20);
   } catch (_) { state.nbaOnOff = []; }
   state.nbaOnOffLoading = false;
@@ -5304,11 +5318,14 @@ function betSummary(focus, recs, oppRow) {
     whatMain = "Thin edge.";
     whatSub = "The number is close to a coin flip.";
   } else if (good && recentCold && l5) {
-    whatMain = `Skip the ${sideWord}.`;
-    whatSub = `The price is fine, but ${l5.n - l5.hits} of his last ${l5.n} went ${otherWord} ${shown}.`;
+    whatMain = `Lean the ${sideWord}.`;
+    whatSub = `Price is ok, but ${l5.n - l5.hits} of his last ${l5.n} went ${otherWord} ${shown}.`;
   } else if (good) {
     whatMain = `Play the ${sideWord}.`;
     whatSub = "The price and the recent games agree.";
+  } else if (edge != null && edge > -2) {
+    whatMain = `Lean the ${sideWord}.`;
+    whatSub = "Edge is small. Recent games are the tiebreaker.";
   }
   if (whatMain) {
     rows.push(`<div class="what-box"><b>WHAT TO DO</b><div class="what-main">${escapeHtml(whatMain)}</div><div class="what-sub">${escapeHtml(whatSub)}</div></div>`);
