@@ -1150,25 +1150,25 @@ function renderProjectionsChart(focus) {
     { label: "UD Line", value: statProj.underdogLine ?? roster.underdogLine },
   ].filter((b) => b.value != null && Number.isFinite(Number(b.value)));
   if (bars.length < 2) return `<div class="muted">Projection data not available for this player.</div>`;
-  const max = Math.max(...bars.map((b) => Number(b.value)), line) * 1.08;
-  const height = 220;
+  const max = Math.max(...bars.map((b) => Number(b.value)), line) * 1.1;
+  const trackH = 140;
   const barHtml = bars.map((b) => {
     const v = Number(b.value);
-    const h = Math.max(8, (v / max) * height);
+    const hPx = Math.max(6, Math.round((v / max) * trackH));
     const favorable = b.isLine ? false : (side === "over" ? v > line : v < line);
-    const cls = b.isLine ? "proj-bar line" : (favorable ? "proj-bar good" : "proj-bar");
-    return `<div class="proj-col" title="${escapeHtml(b.label)}: ${v.toFixed(1)}">
-      <div class="proj-val">${v.toFixed(1)}</div>
-      <div class="${cls}" style="height:${h}px" title="${v.toFixed(1)}"></div>
-      <div class="proj-lab">${escapeHtml(b.label)}</div>
+    const cls = b.isLine ? "log-bar" : (favorable ? "log-bar over" : "log-bar under");
+    return `<div class="log-col" title="${escapeHtml(b.label)}: ${v.toFixed(1)}">
+      <div class="log-val ${favorable ? "over" : "under"}">${v.toFixed(1)}</div>
+      <div class="log-track">
+        <b class="${cls}" style="height:${hPx}px"></b>
+      </div>
+      <div class="log-lab">${escapeHtml(b.label)}</div>
     </div>`;
   }).join("");
-  const linePct = (line / max) * 100;
-  return `<div class="proj-chart">
-    <div class="proj-bars" style="height:${height}px">${barHtml}</div>
-    <div class="proj-line" style="bottom:${linePct}%"></div>
+  return `<div class="chart-row">
+    <div class="log-bars" style="--slots:${bars.length}">${barHtml}</div>
   </div>
-  <div class="corr-why" style="margin-top:10px">Green bars are on the favorable side of the current line for this ${escapeHtml(focus.side || "Over")}. The dashed line is the bet line.</div>`;
+  <div class="corr-why" style="margin-top:6px">Green is on the favorable side of the line for this ${escapeHtml(focus.side || "Over")}.</div>`;
 }
 
 function renderSplitChart(focus, recs, mode) {
