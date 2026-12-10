@@ -220,17 +220,33 @@ tr:hover td { background: rgba(255,255,255,0.025); }
   .popup-name { font-size: 18px; }
   .popup-bet { padding: 12px; }
   .popup-bet .bet-line { font-size: 42px; }
-  .bet-hero { grid-template-columns: 1fr; }
-  .bet-rail { min-width: 0; width: 100%; }
-  .bet-rail b { font-size: 18px; }
-  .bet-actions { flex-direction: column; width: 100%; gap: 8px; }
-  .bet-actions .like-btn { width: 100%; flex: none; }
-  .bet-hero { gap: 10px; }
+  .bet-hero {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 12px !important;
+    align-items: stretch !important;
+  }
   .bet-main { display: flex; align-items: center; gap: 12px; }
-  .bet-line { font-size: 36px !important; }
-  .bet-rail { grid-template-columns: repeat(3, 1fr); }
-  .bet-rail b { font-size: 16px; white-space: normal; }
-  .popup-bet { overflow: visible; }
+  .bet-line { font-size: 36px !important; line-height: 1; }
+  .bet-rail {
+    display: grid !important;
+    grid-template-columns: repeat(3, 1fr) !important;
+    width: 100% !important;
+    gap: 8px !important;
+  }
+  .bet-rail b { font-size: 18px; white-space: normal; }
+  .bet-actions {
+    display: flex !important;
+    flex-direction: column !important;
+    width: 100% !important;
+    gap: 8px !important;
+    position: static !important;
+  }
+  .bet-actions .like-btn { width: 100% !important; }
+  .popup-bet { overflow: visible; padding: 12px; }
+  .popup-top { display: flex; align-items: flex-start; gap: 10px; }
+  .popup-name { font-size: 20px; line-height: 1.15; }
+  .popup-name .pos { font-size: 16px; }
   .pop-tabs { margin-bottom: 8px; }
   .also-row, .prop-switch { overflow-x: auto; }
   .pop-tabs { overflow-x: auto; flex-wrap: nowrap; scrollbar-width: none; }
