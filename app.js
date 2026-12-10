@@ -5582,8 +5582,7 @@ function dvpFor(row) {
   const meta = intelPlayer(row.player);
   const pos = String(row.position || meta?.pos || "").toUpperCase();
   if (!pos || !["QB", "RB", "WR", "TE"].includes(pos)) return null;
-  const oppRaw = row.home ? row.away_team : row.home_team;
-  const oppAb = abbr(oppRaw, row);
+  const oppAb = upcomingOpp(row) || abbr(row.home ? row.away_team : row.home_team, row);
   if (!oppAb) return null;
   const stat = String(row.stat || "");
   const statKey = /pass td/i.test(stat) ? "pass_td"
