@@ -1140,12 +1140,14 @@ function renderProjectionsChart(focus) {
   const line = Number(displayLine(focus) ?? focus.line);
   if (!Number.isFinite(line)) return `<div class="muted">No line on this bet.</div>`;
   const side = String(focus.side || "Over").toLowerCase();
+  const sk = String(focus.stat || "").toLowerCase().replace(/[^a-z0-9+]/g, "");
+  const statProj = roster.stats?.[sk] || {};
   const bars = [
-    { label: "DVP Adj", value: roster.dvpAdjusted },
-    { label: "Total Proj", value: roster.totalProjection },
-    { label: "Avg Proj", value: roster.avgProjected },
+    { label: "DVP Adj", value: statProj.dvpAdjusted ?? roster.dvpAdjusted },
+    { label: "Total Proj", value: statProj.totalProjection ?? roster.totalProjection },
+    { label: "Avg Proj", value: statProj.avgProjected ?? roster.avgProjected },
     { label: "Line", value: line, isLine: true },
-    { label: "UD Line", value: roster.underdogLine },
+    { label: "UD Line", value: statProj.underdogLine ?? roster.underdogLine },
   ].filter((b) => b.value != null && Number.isFinite(Number(b.value)));
   if (bars.length < 2) return `<div class="muted">Projection data not available for this player.</div>`;
   const max = Math.max(...bars.map((b) => Number(b.value)), line) * 1.08;
@@ -1155,9 +1157,9 @@ function renderProjectionsChart(focus) {
     const h = Math.max(8, (v / max) * height);
     const favorable = b.isLine ? false : (side === "over" ? v > line : v < line);
     const cls = b.isLine ? "proj-bar line" : (favorable ? "proj-bar good" : "proj-bar");
-    return `<div class="proj-col">
+    return `<div class="proj-col" title="${escapeHtml(b.label)}: ${v.toFixed(1)}">
       <div class="proj-val">${v.toFixed(1)}</div>
-      <div class="${cls}" style="height:${h}px"></div>
+      <div class="${cls}" style="height:${h}px" title="${v.toFixed(1)}"></div>
       <div class="proj-lab">${escapeHtml(b.label)}</div>
     </div>`;
   }).join("");
@@ -3724,14 +3726,30 @@ function parseNbaStatsCsv(text) {
     if (Number.isFinite(pmin) && pmin > 0) rec.projMin = Math.max(rec.projMin || 0, pmin);
     const fp = Number(c[idx["Projected FP"]]);
     if (Number.isFinite(fp) && fp > 0 && (rec.fp == null || fp > rec.fp)) rec.fp = fp;
+    const statType = (c[idx["Stat Type"]] || "").trim();
+    const oddsType = (c[idx["Odds Type"]] || "").toLowerCase();
+    const isStandard = oddsType === "standard" || oddsType === "";
+    if (statType && isStandard) {
+      if (!rec.stats) rec.stats = {};
+      const sk = statType.toLowerCase().replace(/[^a-z0-9+]/g, "");
+      if (!rec.stats[sk]) rec.stats[sk] = {};
+      const avgP = Number(c[idx["Average Projected"]]);
+      const dvpA = Number(c[idx["DVP Adjusted"]]);
+      const totP = Number(c[idx["Total Projection"]]);
+      const udL = Number(c[idx["Underdog Line"]]);
+      if (Number.isFinite(avgP) && avgP > 0) rec.stats[sk].avgProjected = avgP;
+      if (Number.isFinite(dvpA) && dvpA > 0) rec.stats[sk].dvpAdjusted = dvpA;
+      if (Number.isFinite(totP) && totP > 0) rec.stats[sk].totalProjection = totP;
+      if (Number.isFinite(udL) && udL > 0) rec.stats[sk].underdogLine = udL;
+    }
     const avgP = Number(c[idx["Average Projected"]]);
-    if (Number.isFinite(avgP) && avgP > 0) rec.avgProjected = avgP;
+    if (Number.isFinite(avgP) && avgP > 0 && rec.avgProjected == null) rec.avgProjected = avgP;
     const dvpA = Number(c[idx["DVP Adjusted"]]);
-    if (Number.isFinite(dvpA) && dvpA > 0) rec.dvpAdjusted = dvpA;
+    if (Number.isFinite(dvpA) && dvpA > 0 && rec.dvpAdjusted == null) rec.dvpAdjusted = dvpA;
     const totP = Number(c[idx["Total Projection"]]);
-    if (Number.isFinite(totP) && totP > 0) rec.totalProjection = totP;
+    if (Number.isFinite(totP) && totP > 0 && rec.totalProjection == null) rec.totalProjection = totP;
     const udL = Number(c[idx["Underdog Line"]]);
-    if (Number.isFinite(udL) && udL > 0) rec.underdogLine = udL;
+    if (Number.isFinite(udL) && udL > 0 && rec.underdogLine == null) rec.underdogLine = udL;
     by.set(key, rec);
   });
   return [...by.values()];
