@@ -1123,3 +1123,8 @@ th[data-key="line"], td.line-cell, td.line-stack {
     border-radius: 8px; font-size: 13px; cursor: pointer;
   }
 }
+
+.meta-wrap { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.meta-wrap .meta { margin-left: 0; }
+.refresh-btn { background: #182236; border: 1px solid #263652; color: #c5d0e0; border-radius: 8px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.refresh-btn:hover { background: #21304b; color: #fff; }
