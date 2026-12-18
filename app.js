@@ -1260,6 +1260,112 @@ function indexNbaSheetProj(rows) {
   return map;
 }
 
+// PrizePicks standard-line index built from the live PP+CD sheets (NBA + NFL).
+// Used by the Game Preview Hot / Cold hit rates so only verified standard lines count.
+const PP_STD_STAT_ALIAS = {
+  blocks: "blockedshots", blockedshots: "blockedshots",
+  stocks: "blks+stls", "blks+stls": "blks+stls", blockssteals: "blks+stls",
+  receivingyards: "recyds", recyds: "recyds",
+  rushyards: "rushyds", rushyds: "rushyds",
+  passingyards: "passyds", passyards: "passyds", passyds: "passyds",
+  rushattempts: "rushatt", rushatt: "rushatt",
+  passcompletions: "completions", completions: "completions",
+  passattempts: "passatt", passatt: "passatt",
+  longestreception: "longestrec", longestrec: "longestrec",
+  rectargets: "targets", targets: "targets",
+  kickingpoints: "kickingpts", kickingpts: "kickingpts",
+  int: "ints", ints: "ints", interceptions: "ints",
+  fgmade: "fgmade", fieldgoals: "fgmade", fieldgoalsmade: "fgmade",
+  tacklesassists: "tackles+ast", "tackles+ast": "tackles+ast", tacklesasts: "tackles+ast",
+  longestcompletion: "longestpass", longestpass: "longestpass",
+  nbafantasyscore: "fantasyscore", fantasyscore: "fantasyscore", fantasy: "fantasyscore",
+};
+function ppStdStatKey(stat) {
+  const k = String(stat || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9+]+/g, "");
+  return PP_STD_STAT_ALIAS[k] || k;
+}
+function ppStdNameParts(name) {
+  return normName(name).replace(/\b(jr|sr|ii|iii|iv)\b/g, " ").trim().split(" ").filter(Boolean);
+}
+function ppStdNameKey(name) {
+  return ppStdNameParts(name).join("");
+}
+function indexPpStandardLines(sport, rows) {
+  const sp = String(sport || "").toUpperCase();
+  const byKey = new Map();
+  const byId = new Map();
+  const byLast = new Map();
+  (rows || []).forEach((row) => {
+    const player = String(row["Player Name"] || "").trim();
+    const stat = String(row["Stat Type"] || "").trim();
+    if (!player || !stat) return;
+    const line = Number(String(row["Line Score"] ?? "").replace(/,/g, ""));
+    if (!Number.isFinite(line)) return;
+    const tier = String(row["Odds Type"] || "").trim().toLowerCase() || "standard";
+    const pk = ppStdNameKey(player);
+    const sk = ppStdStatKey(stat);
+    const key = pk + "|" + sk;
+    const list = byKey.get(key) || [];
+    list.push({ tier, line });
+    byKey.set(key, list);
+    const id = String(row["Data ID"] || "").trim();
+    if (id) byId.set(id, { tier, line, key });
+    const parts = ppStdNameParts(player);
+    if (parts.length >= 2) {
+      const lk = parts[parts.length - 1] + "|" + parts[0][0] + "|" + sk;
+      const set = byLast.get(lk) || new Set();
+      set.add(pk);
+      byLast.set(lk, set);
+    }
+  });
+  if (!byKey.size) return null;
+  state.ppStdLines = state.ppStdLines || {};
+  state.ppStdLines[sp] = { byKey, byId, byLast };
+  return state.ppStdLines[sp];
+}
+function ppStdSheetRows(sport, player, stat) {
+  const idx = state.ppStdLines?.[String(sport || "").toUpperCase()];
+  if (!idx) return undefined; // sheet not loaded
+  const sk = ppStdStatKey(stat);
+  const direct = idx.byKey.get(ppStdNameKey(player) + "|" + sk);
+  if (direct) return direct;
+  const parts = ppStdNameParts(player);
+  if (parts.length >= 2) {
+    // Nickname fallback (Herb Jones -> Herbert Jones, Matt Hibner -> Matthew Hibner):
+    // same last name + first initial, only if exactly one sheet player matches.
+    const set = idx.byLast.get(parts[parts.length - 1] + "|" + parts[0][0] + "|" + sk);
+    if (set && set.size === 1) return idx.byKey.get([...set][0] + "|" + sk) || null;
+  }
+  return null; // player + stat not on the sheet
+}
+// Returns the verified PrizePicks standard line for this row, or null if the row
+// is not a PrizePicks standard line.
+function ppStandardLineFor(row) {
+  const pp = row?.dfs?.prizepicks;
+  if (!pp || !row.player) return null;
+  const ppLine = Number(pp.line ?? row.line);
+  if (!Number.isFinite(ppLine)) return null;
+  const tier = row.pp_tier;
+  if (tier && tier !== "Standard") return null;
+  const sport = sportOf(row);
+  const idx = state.ppStdLines?.[sport];
+  if (!idx) {
+    // Sheet unavailable: fall back to the row's own tier flags, graded on the PP line.
+    return (!row.is_alternate || isFantasyStat(row.stat)) ? ppLine : null;
+  }
+  const id = String(pp.id || row.pp_id || "").trim();
+  const idRec = id ? idx.byId.get(id) : null;
+  if (idRec && idRec.tier !== "standard") return null;
+  const rows = ppStdSheetRows(sport, row.player, row.stat);
+  if (!rows) {
+    if (idRec && idRec.tier === "standard" && Math.abs(idRec.line - ppLine) < 1e-6) return ppLine;
+    return null;
+  }
+  const stds = rows.filter((x) => x.tier === "standard").map((x) => x.line);
+  if (!stds.length) return null;
+  return stds.some((l) => Math.abs(l - ppLine) < 1e-6) ? ppLine : null;
+}
+
 function nbaSheetProjOf(player, stat, line) {
   const map = state.nbaSheetProj;
   if (!map || !map.size || !player || !stat) return null;
@@ -4641,13 +4747,25 @@ async function loadNbaSheetProj() {
   try {
     const res = await fetch(PP_SHEET_CSV.NBA, { cache: "no-cache" });
     if (!res.ok) throw new Error(String(res.status));
-    indexNbaSheetProj(parseCsvRows(await res.text()));
+    const nbaSheetRows = parseCsvRows(await res.text());
+    indexNbaSheetProj(nbaSheetRows);
+    indexPpStandardLines("NBA", nbaSheetRows);
   } catch (_) {
     if (!state.nbaSheetProj) state.nbaSheetProj = new Map();
   }
   state.nbaSheetProjLoading = false;
   refreshNbaViews();
   return state.nbaSheetProj;
+}
+
+async function loadPpStandardNfl() {
+  if (state.ppStdLines?.NFL || !PP_SHEET_CSV.NFL) return;
+  try {
+    const res = await fetch(PP_SHEET_CSV.NFL, { cache: "no-cache" });
+    if (!res.ok) return;
+    indexPpStandardLines("NFL", parseCsvRows(await res.text()));
+    if (state.section === "preview") renderPreview();
+  } catch (_) {}
 }
 
 async function loadNbaStarters() {
@@ -4841,14 +4959,25 @@ function nbaRecentHit(row, n) {
 function previewHotCold(rows) {
   const sport = sportOf((rows || []).find((r) => sportOf(r)) || {});
   if (sport !== "NBA" && sport !== "NFL") return "";
-  const standard = (r) => {
-    if (!r?.dfs?.prizepicks || !r.player || r.line == null) return false;
-    if (r.is_alternate && !isFantasyStat(r.stat)) return false;
-    if (r.pp_tier && r.pp_tier !== "Standard") return false;
-    return true;
-  };
+  // Standard lines only: verified against the live PP+CD sheet (Odds Type = standard),
+  // and graded/displayed on the PrizePicks line, not the sportsbook line on the row.
+  const stdRows = [];
+  const stdSeen = new Set();
+  (rows || []).forEach((r) => {
+    const stdLine = ppStandardLineFor(r);
+    if (stdLine == null) return;
+    const key = `${normName(r.player)}|${ppStdStatKey(r.stat)}|${String(r.side || "").toLowerCase()}`;
+    if (stdSeen.has(key)) {
+      // Prefer the row whose own line is the standard line (cleaner popup focus).
+      const i = stdRows.findIndex((x) => x._stdKey === key);
+      if (i >= 0 && Number(stdRows[i].line) !== stdLine && Number(r.line) === stdLine) stdRows[i] = { ...r, line: stdLine, _stdKey: key };
+      return;
+    }
+    stdSeen.add(key);
+    stdRows.push({ ...r, line: stdLine, _stdKey: key });
+  });
   const line = (x, kind) => `<div class="preview-prop">
-    <div class="player-row">${headshotTag(x.r.headshot)}<button type="button" class="player-btn" data-player="${escapeHtml(x.r.player)}" data-eid="${escapeHtml(x.r.event_id || "")}" data-market="${escapeHtml(x.r.market || "")}" data-side="${escapeHtml(x.r.side)}">${escapeHtml(x.r.player)}</button>
+    <div class="player-row">${headshotTag(x.r.headshot)}<button type="button" class="player-btn" data-player="${escapeHtml(x.r.player)}" data-eid="${escapeHtml(x.r.event_id || "")}" data-market="${escapeHtml(x.r.market || "")}" data-side="${escapeHtml(x.r.side)}" data-line="${escapeHtml(x.r.line ?? "")}">${escapeHtml(x.r.player)}</button>
       ${sideTag(x.r.side)} <span class="line-num">${x.r.line ?? ""}</span> ${escapeHtml(x.r.stat)}</div>
     <span class="${kind === "hot" ? "pct good" : "pct bad"}">${x.pct.toFixed(1)}%${x.graded != null ? ` <span class="line-note">${x.hits}/${x.graded}</span>` : ""}</span>
   </div>`;
@@ -4858,18 +4987,13 @@ function previewHotCold(rows) {
       <button type="button" class="hot-btn ${n === 5 ? "on" : ""}" data-hotn="5">Last 5</button>
       <button type="button" class="hot-btn ${n === 20 ? "on" : ""}" data-hotn="20">Last 20</button>
     </div>`;
-    if (state.nbaLogLoading && !state.nbaLogMap) {
+    if ((state.nbaLogLoading && !state.nbaLogMap) || (state.nbaSheetProjLoading && !state.ppStdLines?.NBA)) {
       return `<div class="preview-card"><h3>Hot / cold</h3>${toggle}<div class="muted">Loading the 2026-27 game log…</div></div>`;
     }
-    const seen = new Set();
     const scored = [];
-    (rows || []).forEach((r) => {
-      if (!standard(r)) return;
-      const key = `${nameKey(r.player)}|${r.stat}|${String(r.side || "").toLowerCase()}`;
-      if (seen.has(key)) return;
+    stdRows.forEach((r) => {
       const hit = nbaRecentHit(r, n);
       if (!hit) return;
-      seen.add(key);
       scored.push({ r, ...hit });
     });
     const hot = scored.filter((x) => x.pct >= 60).sort((a, b) => b.pct - a.pct || b.graded - a.graded).slice(0, 8);
@@ -4888,8 +5012,12 @@ function previewHotCold(rows) {
       </div>
     </div>`;
   }
-  const scored = (rows || [])
-    .filter((r) => standard(r) && hitPct(r) != null)
+  if (!state.ppStdLines?.NFL && !state.ppStdNflTried) {
+    state.ppStdNflTried = true;
+    loadPpStandardNfl();
+  }
+  const scored = stdRows
+    .filter((r) => hitPct(r) != null)
     .map((r) => ({ r, pct: hitPct(r) }));
   const hot = scored.filter((x) => x.pct >= 56).sort((a, b) => b.pct - a.pct).slice(0, 8);
   const cold = scored.filter((x) => x.pct <= 48).sort((a, b) => a.pct - b.pct).slice(0, 8);
@@ -7450,6 +7578,7 @@ async function injectFantasyFromSheet(props) {
       if (!res.ok) continue;
       parsed = parseCsvRows(await res.text());
       if (sport === "NBA" && parsed.length) indexNbaSheetProj(parsed);
+      if ((sport === "NBA" || sport === "NFL") && parsed.length) indexPpStandardLines(sport, parsed);
     } catch (_) {
       continue;
     }
