@@ -882,8 +882,20 @@ function normName(s) {
 function intelPlayer(name) {
   const intel = state.intel;
   if (!intel?.players || !name) return null;
-  return intel.players[normName(name)] || null;
+  const hit = intel.players[normName(name)];
+  if (hit) return hit;
+  // nfl-intel player keys drop punctuation (Ja'Marr -> jamarr, Amon-Ra -> amonra), while normName turns it into spaces.
+  const compact = (v) => normName(v).replace(/\s+/g, "");
+  const want = compact(name);
+  if (!want) return null;
+  if (!intelPlayersCompact || intelPlayersCompact.src !== intel.players) {
+    const map = new Map();
+    Object.entries(intel.players).forEach(([k, v]) => { const c = compact(k); if (!map.has(c)) map.set(c, v); });
+    intelPlayersCompact = { src: intel.players, map };
+  }
+  return intelPlayersCompact.map.get(want) || null;
 }
+let intelPlayersCompact = null;
 
 function intelStamp() {
   const updated = state.intel?.updated || state.intel?.pulled_at;
@@ -900,9 +912,19 @@ function currentSeason() {
   return seasons.length ? Math.max(...seasons.map(Number)) : 2026;
 }
 
+// Season of the NFL game logs. injury_season can lag (e.g. 2025 wk 22 reports while 2026 logs exist),
+// so log lookups must follow log_seasons / has_2026_logs rather than currentSeason().
+function logSeason() {
+  const intel = state.intel;
+  if (intel?.has_2026_logs) return 2026;
+  const seasons = (intel?.log_seasons || []).map(Number).filter((n) => Number.isFinite(n) && n > 0);
+  if (seasons.length) return Math.max(...seasons);
+  return currentSeason();
+}
+
 function intelLogs(gsis) {
   if (!gsis) return [];
-  const season = currentSeason();
+  const season = logSeason();
   return (state.intel?.logs?.[gsis] || []).filter((g) => !g.season || Number(g.season) === season);
 }
 
@@ -1306,7 +1328,9 @@ function indexPpStandardLines(sport, rows) {
     const sk = ppStdStatKey(stat);
     const key = pk + "|" + sk;
     const list = byKey.get(key) || [];
-    list.push({ tier, line });
+    const avgRaw = String(row["Average Line"] ?? "").replace(/,/g, "").trim();
+    const avg = Number(avgRaw);
+    list.push({ tier, line, stat, avg: avgRaw !== "" && Number.isFinite(avg) ? avg : null });
     byKey.set(key, list);
     const id = String(row["Data ID"] || "").trim();
     if (id) byId.set(id, { tier, line, key });
@@ -6466,6 +6490,121 @@ function betContextFoot(focus) {
   return bits.join(" · ");
 }
 
+// Popup "Also" chips / "Other standard-ish lines" (NFL + NBA): add markets that standardishLines drops
+// or that have no prop row, using the verified standard line from the PP+CD sheet.
+// NFL PrizePicks rows are often tagged pp_tier "Alternate" even when the sheet lists that line as standard.
+// Never adds a demon / goblin / alternate line as the standard.
+function popupSheetExactRows(sport, player, stat) {
+  // Same lookup the Game Preview uses: exact player, then the unique last-name + first-initial
+  // nickname match (Matthew Hibner -> Matt Hibner). undefined = sheet not loaded, null = not on sheet.
+  const rows = ppStdSheetRows(sport, player, stat);
+  return rows === undefined ? null : rows;
+}
+
+function popupAvgOf(list) {
+  for (const r of list) {
+    const raw = r.avg_line ?? r.book_line;
+    const n = Number(raw);
+    if (raw != null && raw !== "" && Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
+function popupMissingStandardLines(mine, focus, shown) {
+  const sport = sportOf(focus);
+  if (sport !== "NFL" && sport !== "NBA") return [];
+  const idx = state.ppStdLines?.[sport];
+  const shownKeys = new Set(shown.map((r) => ppStdStatKey(r.stat)));
+  const focusKey = ppStdStatKey(focus.stat);
+  const groups = new Map();
+  mine.forEach((r) => {
+    if (!r?.stat) return;
+    const k = ppStdStatKey(r.stat);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(r);
+  });
+  // Stat keys already represented (Stocks and Blks+Stls count as one stat via ppStdStatKey).
+  shown.forEach((r) => shownKeys.add(popupLooseStatKey(r.stat)));
+  const out = [];
+  const make = (base, stat, line, note) => ({
+    ...base,
+    stat,
+    market: base.market && ppStdStatKey(base.market) === ppStdStatKey(stat) ? base.market : stat,
+    line,
+    popupLine: line,
+    pp_tier: "",
+    is_alternate: false,
+    pct_to_hit: null,
+    popupStdNote: note,
+  });
+  groups.forEach((group, k) => {
+    if (shownKeys.has(k) || k === focusKey || shownKeys.has(popupLooseStatKey(group[0].stat)) || popupLooseStatKey(group[0].stat) === popupLooseStatKey(focus.stat)) return;
+    const stat = group[0].stat;
+    const base = group.slice().sort((a, b) => Number(b.side === "Over") - Number(a.side === "Over"))[0];
+    const sheet = popupSheetExactRows(sport, focus.player, stat);
+    if (sheet && sheet.length) {
+      const std = sheet.find((x) => x.tier === "standard");
+      if (std) { out.push(make(base, stat, std.line, "std")); shownKeys.add(k); return; }
+      // Sheet lists this player + stat with no standard line: show the market average instead.
+      const avg = popupAvgOf(group.filter((r) => Object.keys(r.books || {}).length))
+        ?? sheet.map((x) => x.avg).find((n) => n != null) ?? popupAvgOf(group);
+      if (avg != null) { out.push(make(base, stat, avg, "avg")); shownKeys.add(k); }
+      return;
+    }
+    if (!idx) return;
+    // Not on the sheet: only if every row is a PrizePicks alternate/demon/goblin, fall back to the market average.
+    const nonStd = (r) => ["Demon", "Goblin", "Alternate"].includes(r.pp_tier) || (r.is_alternate && !isFantasyStat(r.stat));
+    if (!group.every(nonStd)) return;
+    const avg = popupAvgOf(group.filter((r) => Object.keys(r.books || {}).length)) ?? popupAvgOf(group);
+    if (avg != null) { out.push(make(base, stat, avg, "avg")); shownKeys.add(k); }
+  });
+  // Stats with no prop row at all: use the sheet's standard line for this exact player.
+  if (idx && focus.player) {
+    const pk = ppStdNameKey(focus.player);
+    idx.byKey.forEach((list, key) => {
+      if (!key.startsWith(pk + "|")) return;
+      const k = key.slice(pk.length + 1);
+      if (shownKeys.has(k) || k === focusKey) return;
+      const std = list.find((x) => x.tier === "standard");
+      if (!std) return;
+      shownKeys.add(k);
+      const sheetStat = std.stat || k;
+      // Only add it if this player has a prop row for the stat (possibly under another spelling of the
+      // name or stat); otherwise clicking the chip would open a different bet.
+      const rowStat = popupSheetOnlyRowStat(mine, focus, sheetStat, k);
+      if (!rowStat) return;
+      out.push({
+        ...focus,
+        stat: rowStat,
+        market: rowStat,
+        side: "Over",
+        line: std.line,
+        popupLine: std.line,
+        pp_tier: "Standard",
+        is_alternate: false,
+        pct_to_hit: null,
+        books: {},
+        dfs: {},
+        popupStdNote: "sheet",
+        popupSheetOnly: true,
+      });
+    });
+  }
+  return out;
+}
+
+function popupLooseStatKey(stat) {
+  return ppStdStatKey(stat).replace(/[^a-z0-9]/g, "");
+}
+
+// Returns the prop-row stat name for a sheet stat when the same player (suffix / punctuation variants
+// included) has any prop row for it, else null.
+function popupSheetOnlyRowStat(mine, focus, sheetStat, k) {
+  const loose = popupLooseStatKey(sheetStat);
+  const hit = (mine || []).find((r) => r?.stat && (ppStdStatKey(r.stat) === k || popupLooseStatKey(r.stat) === loose));
+  return hit ? hit.stat : null;
+}
+
 function standardishLines(rows) {
   const best = new Map();
   (rows || []).forEach((r) => {
@@ -6497,7 +6636,7 @@ function logFamily(stat) {
 
 function contextLog(recs, focus) {
   recs = orderedLogs(recs);
-  if (!recs.length) return `<div class="muted">No ${currentSeason()} game log yet.</div>`;
+  if (!recs.length) return `<div class="muted">No ${logSeason()} game log yet.</div>`;
   const pos = String(focus?.position || focus?.nfl_pos || intelPlayer(focus?.player)?.pos || "").toUpperCase();
   const fam = logFamily(focus?.stat);
   const passOn = fam === "pass" || pos === "QB";
@@ -6539,7 +6678,7 @@ function contextLog(recs, focus) {
 }
 
 function usageDetail(recs, pos, focus) {
-  if (!recs.length) return `<div class="muted">No ${currentSeason()} usage yet.</div>`;
+  if (!recs.length) return `<div class="muted">No ${logSeason()} usage yet.</div>`;
   const qb = /^QB$/i.test(pos || "");
   const u = usagePack(recs);
   const weekRows = [...recs].reverse().map((g) => `<tr>
@@ -7016,8 +7155,14 @@ function openPlayerPopup(player, eventId, market, side, line, book) {
   const bookKeys = unique([...Object.keys(focus.books || {}), ...Object.keys(oppRow?.books || {})]).sort();
   const dfs = Object.entries(focus.dfs || {});
   const oppDfs = Object.entries(oppRow?.dfs || {});
-  const others = standardishLines(mine.filter((r) => !(r.event_id === focus.event_id && r.stat === focus.stat && r.side === focus.side)))
-    .sort((a, b) => propTypeRank(a.stat) - propTypeRank(b.stat) || String(a.stat).localeCompare(String(b.stat)));
+  const othersShown = standardishLines(mine.filter((r) => !(r.event_id === focus.event_id && r.stat === focus.stat && r.side === focus.side)));
+  const othersAdded = popupMissingStandardLines(mine, focus, othersShown);
+  // Existing lines keep their places; added standard lines go after them so the 18-chip / 20-row caps
+  // never push out a line that was shown before.
+  const byRank = (a, b) => propTypeRank(a.stat) - propTypeRank(b.stat) || String(a.stat).localeCompare(String(b.stat));
+  const others = [...othersShown.slice().sort(byRank), ...othersAdded.slice().sort(byRank)];
+  const chipCap = othersAdded.length ? Math.max(18, othersShown.length + othersAdded.length) : 18;
+  const lineCap = othersAdded.length ? Math.max(20, othersShown.length + othersAdded.length) : 20;
   const meta = intelPlayer(player);
   const rosterNow = sportOf(focus) === "NBA" ? nbaRosterOf(player) : null;
   if (rosterNow) {
@@ -7053,7 +7198,7 @@ function openPlayerPopup(player, eventId, market, side, line, book) {
   const injBlock = liveInj ? `<div class="popup-stat" style="margin-bottom:12px"><b>Injury</b>${injPill(liveInj)} ${escapeHtml(liveInj.injury || "")}${liveInj.week ? ` · ${liveInj.season || ""}w${liveInj.week}` : ""}</div>` : "";
   const newsNote = relatedNews.length ? `<div class="popup-stat" style="margin-bottom:12px"><b>Injury / news</b>${relatedNews.slice(0, 3).map((n) => `<div><a href="${escapeHtml(n.url || "#")}" target="_blank" rel="noopener">${escapeHtml(n.headline || "")}</a><div class="corr-why">${escapeHtml(n.source || "")} · ${escapeHtml(n.published || "")}</div></div>`).join("")}</div>` : "";
 
-  const propChips = others.slice(0, 18).map((r) => {
+  const propChips = others.slice(0, chipCap).map((r) => {
     const e = rowEdge(r);
     return `<button type="button" class="prop-chip" data-player="${escapeHtml(r.player)}" data-event="${escapeHtml(r.event_id || "")}" data-market="${escapeHtml(r.market || r.stat || "")}" data-side="${escapeHtml(r.side || "")}" data-line="${displayLine(r) ?? r.line ?? ""}">
       ${sideTag(r.side)}<b>${displayLine(r) ?? "—"}</b><span>${escapeHtml(r.stat || "")}</span><em class="${edgeClass(e)}">${e == null ? "—" : (e > 0 ? "+" : "") + e.toFixed(1)}</em>
@@ -7200,7 +7345,7 @@ function openPlayerPopup(player, eventId, market, side, line, book) {
     <table class="popup-table">
       <thead><tr><th>Stat</th><th>Side</th><th>Line</th><th>% to hit</th></tr></thead>
       <tbody>
-        ${others.slice(0, 20).map((r) => `<tr class="popup-line" role="button" data-player="${escapeHtml(r.player)}" data-event="${escapeHtml(r.event_id || "")}" data-market="${escapeHtml(r.market || r.stat || "")}" data-side="${escapeHtml(r.side || "")}" data-line="${displayLine(r) ?? r.line ?? ""}">
+        ${others.slice(0, lineCap).map((r) => `<tr class="popup-line" role="button" data-player="${escapeHtml(r.player)}" data-event="${escapeHtml(r.event_id || "")}" data-market="${escapeHtml(r.market || r.stat || "")}" data-side="${escapeHtml(r.side || "")}" data-line="${displayLine(r) ?? r.line ?? ""}">
           <td>${escapeHtml(r.stat)}</td><td>${escapeHtml(r.side)}</td>
           <td>${displayLine(r) ?? "—"}</td><td>${(() => { const p = hitPct(r); return p != null ? p.toFixed(1) + "%" : "—"; })()}</td>
         </tr>`).join("")}
