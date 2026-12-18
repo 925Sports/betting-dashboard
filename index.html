@@ -8,7 +8,7 @@
   <link rel="icon" type="image/png" href="./favicon-32.png" sizes="32x32" />
   <link rel="icon" type="image/png" href="./favicon-16.png" sizes="16x16" />
   <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
-  <link rel="stylesheet" href="./styles.css?v=1110w" />
+  <link rel="stylesheet" href="./styles.css?v=1110z" />
 </head>
 <body>
   <div id="loader" class="loader">
@@ -42,7 +42,7 @@
         <button class="tab" data-section="bets" type="button">My Bets</button>
         <button class="tab" data-section="volume" type="button">Volume</button>
       </nav>
-      <div class="meta" id="updated">Loading…</div>
+      <div class="meta-wrap"><div class="meta" id="updated">Loading…</div><button type="button" class="refresh-btn" id="refreshBtn" title="Reload latest data">Refresh</button></div>
     </div>
     <nav class="tabs" id="viewTabs">
       <button class="tab on" data-view="pp" data-group="dfs" type="button">PrizePicks</button>
@@ -253,15 +253,15 @@
       <table>
         <thead>
           <tr>
-            <th>Player</th>
-            <th>Pos</th>
-            <th>Team</th>
+            <th data-lsort="name">Player</th>
+            <th data-lsort="pos">Pos</th>
+            <th data-lsort="team">Team</th>
             <th>Last</th>
-            <th>L5 Rec / Tgt</th>
-            <th>L5 Rec Yds</th>
-            <th>L5 Rush</th>
-            <th>L5 Pass</th>
-            <th>L5 PPR</th>
+            <th data-lsort="rec">L5 Rec / Tgt</th>
+            <th data-lsort="recy">L5 Rec Yds</th>
+            <th data-lsort="rush">L5 Rush</th>
+            <th data-lsort="pass">L5 Pass</th>
+            <th data-lsort="ppr">L5 PPR</th>
             <th>Note</th>
           </tr>
         </thead>
@@ -306,12 +306,12 @@
           <tr>
             <th>#</th>
             <th>Market</th>
-            <th>Price ¢</th>
-            <th>$ Traded</th>
-            <th>% Event $</th>
-            <th>% Slate $</th>
-            <th>24h $</th>
-            <th>OI</th>
+            <th data-vsort="implied">Price ¢</th>
+            <th data-vsort="dollar">$ Traded</th>
+            <th data-vsort="pct_event">% Event $</th>
+            <th data-vsort="pct_slate">% Slate $</th>
+            <th data-vsort="dollar_24h">24h $</th>
+            <th data-vsort="oi">OI</th>
           </tr>
         </thead>
         <tbody id="volumeBody"></tbody>
@@ -342,6 +342,6 @@
     <div class="popup-card" id="popupCard"></div>
   </div>
   <div id="flagTip" class="flag-tip" hidden></div>
-  <script src="./app.js?v=1110x"></script>
+  <script src="./app.js?v=1110z"></script>
 </body>
 </html>

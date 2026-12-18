@@ -152,12 +152,14 @@ def load_players(text: str):
 
 def load_injuries(text: str):
     rows = parse_csv(text)
+    seasons = {to_int(r.get("season")) or 0 for r in rows} - {0}
+    target_season = CURRENT_SEASON if CURRENT_SEASON in seasons else (max(seasons) if seasons else CURRENT_SEASON)
     latest = {}
-    max_season, max_week = CURRENT_SEASON, 0
+    max_week = 0
     for r in rows:
         season = to_int(r.get("season")) or 0
         week = to_int(r.get("week")) or 0
-        if season != CURRENT_SEASON:
+        if season != target_season:
             continue
         if week > max_week:
             max_week = week
@@ -181,8 +183,8 @@ def load_injuries(text: str):
             "practice_status": r.get("practice_status") or "",
             "practice_injury": r.get("practice_primary_injury") or "",
         }
-    print(f"injuries rows={len(rows)} current={CURRENT_SEASON} players={len(latest)} latest=w{max_week}")
-    return latest, CURRENT_SEASON, max_week
+    print(f"injuries rows={len(rows)} target={target_season} players={len(latest)} latest=w{max_week}")
+    return latest, target_season, max_week
 
 
 def is_home_game(r: dict) -> bool | None:

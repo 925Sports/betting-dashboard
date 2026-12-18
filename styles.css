@@ -205,90 +205,7 @@ tr:hover td { background: rgba(255,255,255,0.025); }
     box-shadow: 8px 0 12px rgba(0, 0, 0, 0.28);
   }
   #propsWrap table thead th:first-child { z-index: 6; background: #152036; }
-  .popup { padding: 0; }
-  .popup-card {
-    width: 100%;
-    height: 100%;
-    max-height: 100%;
-    border-radius: 0;
-    border: 0;
-    padding: 14px 12px 18px;
-    overflow: auto;
-  }
-  .pop-body { overflow: visible; flex: none; }
   .pcard-num { font-size: 28px; }
-  .popup-name { font-size: 18px; }
-  .popup-bet { padding: 12px; }
-  .popup-bet .bet-line { font-size: 42px; }
-  .bet-hero {
-    display: flex !important;
-    flex-direction: column !important;
-    gap: 12px !important;
-    align-items: stretch !important;
-  }
-  .bet-main { display: flex; align-items: center; gap: 12px; }
-  .bet-line { font-size: 36px !important; line-height: 1; }
-  .bet-rail {
-    display: grid !important;
-    grid-template-columns: repeat(3, 1fr) !important;
-    width: 100% !important;
-    gap: 8px !important;
-  }
-  .bet-rail b { font-size: 18px; white-space: normal; }
-  .bet-actions {
-    display: flex !important;
-    flex-direction: column !important;
-    width: 100% !important;
-    gap: 8px !important;
-    position: static !important;
-  }
-  .bet-actions .like-btn { width: 100% !important; }
-  .popup-bet { overflow: visible; padding: 12px; }
-  .popup-top { display: flex; align-items: flex-start; gap: 10px; }
-  .popup-name { font-size: 20px; line-height: 1.15; }
-  .popup-name .pos { font-size: 16px; }
-  .pop-tabs { margin-bottom: 8px; }
-  .also-row, .prop-switch { overflow-x: auto; }
-  .pop-tabs { overflow-x: auto; flex-wrap: nowrap; scrollbar-width: none; }
-  .pop-tab { flex: 0 0 auto; }
-  .line-summary { grid-template-columns: 1fr; }
-  .line-group .popup-table,
-  .line-group .popup-table tbody { display: block; width: 100%; }
-  .line-group .popup-table thead { display: none; }
-  .line-group .popup-table tr {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas: "book over" "book under";
-    gap: 2px 12px;
-    align-items: center;
-    padding: 10px 12px;
-    border-bottom: 1px solid #1c2a3f;
-  }
-  .line-group .popup-table td {
-    display: block;
-    border: 0;
-    padding: 0;
-    white-space: normal;
-    background: transparent;
-  }
-  .line-group .popup-table td:nth-child(1) { grid-area: book; }
-  .line-group .popup-table td:nth-child(2),
-  .line-group .popup-table td:nth-child(3) { text-align: right; font-variant-numeric: tabular-nums; }
-  .line-group .popup-table td:nth-child(2) { grid-area: over; font-size: 16px; font-weight: 800; }
-  .line-group .popup-table td:nth-child(3) { grid-area: under; font-size: 13px; color: var(--muted); }
-  .line-group .popup-table td:nth-child(2)::before,
-  .line-group .popup-table td:nth-child(3)::before {
-    font-size: 10px;
-    font-weight: 800;
-    letter-spacing: 0.04em;
-    color: var(--muted);
-  }
-  .line-group .popup-table td:nth-child(2)::before { content: "O "; }
-  .line-group .popup-table td:nth-child(3)::before { content: "U "; }
-  .line-group .popup-table td.best-pay { background: var(--green-bg); color: var(--green); }
-  .preview-list { max-height: 220px; }
-  .bets-grid { grid-template-columns: 1fr; }
-  .bet-desk { grid-template-columns: 1fr; }
 }
 
 .book-logo {
@@ -1102,21 +1019,100 @@ th[data-key="line"], td.line-cell, td.line-stack {
   .who { gap: 12px; }
   .who .name { margin-bottom: 2px; }
 
+  /* Full-screen mobile popup (placed after desktop rules so cascade wins) */
+  .popup { padding: 0; }
+  .popup-card {
+    width: 100%;
+    height: 100%;
+    max-height: 100%;
+    border-radius: 0;
+    border: 0;
+    padding: 14px 12px 18px;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+  .pop-body { overflow: visible; flex: none; }
+  .popup-top { display: flex; align-items: flex-start; gap: 10px; }
+  .popup-name { font-size: 20px; line-height: 1.15; }
+  .popup-name .pos { font-size: 16px; }
+  .popup-bet { overflow: visible; padding: 12px; }
+  .popup-bet .bet-hero {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    align-items: stretch;
+  }
+  .popup-bet .bet-main { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .popup-bet .bet-rail {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    width: 100%;
+    gap: 8px;
+  }
+  .popup-bet .bet-rail b { font-size: 18px; white-space: normal; }
+  .pop-tabs { margin-bottom: 8px; overflow-x: auto; flex-wrap: nowrap; scrollbar-width: none; }
+  .pop-tab { flex: 0 0 auto; }
+  .also-row, .prop-switch { overflow-x: auto; }
+  .line-summary { grid-template-columns: 1fr; }
+  .line-group .popup-table,
+  .line-group .popup-table tbody { display: block; width: 100%; }
+  .line-group .popup-table thead { display: none; }
+  .line-group .popup-table tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "book over" "book under";
+    gap: 2px 12px;
+    align-items: center;
+    padding: 10px 12px;
+    border-bottom: 1px solid #1c2a3f;
+  }
+  .line-group .popup-table td {
+    display: block;
+    border: 0;
+    padding: 0;
+    white-space: normal;
+    background: transparent;
+  }
+  .line-group .popup-table td:nth-child(1) { grid-area: book; }
+  .line-group .popup-table td:nth-child(2),
+  .line-group .popup-table td:nth-child(3) { text-align: right; font-variant-numeric: tabular-nums; }
+  .line-group .popup-table td:nth-child(2) { grid-area: over; font-size: 16px; font-weight: 800; }
+  .line-group .popup-table td:nth-child(3) { grid-area: under; font-size: 13px; color: var(--muted); }
+  .line-group .popup-table td:nth-child(2)::before,
+  .line-group .popup-table td:nth-child(3)::before {
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+  }
+  .line-group .popup-table td:nth-child(2)::before { content: "O "; }
+  .line-group .popup-table td:nth-child(3)::before { content: "U "; }
+  .line-group .popup-table td.best-pay { background: var(--green-bg); color: var(--green); }
+  .preview-list { max-height: 220px; }
+  .bets-grid { grid-template-columns: 1fr; }
+  .bet-desk { grid-template-columns: 1fr; }
+  .proj-bars { gap: 8px; padding: 0 4px; }
+  .proj-col { min-width: 48px; }
+  .proj-val { font-size: 14px; }
+  .proj-lab { font-size: 11px; }
+
   /* Collapsible filters */
   .filters { display: none; }
   .filters.open { display: flex; }
   .filter-toggle {
-    display: block; width: 100%; margin: 8px 12px; padding: 10px;
+    display: block; width: calc(100% - 24px); margin: 8px 12px; padding: 10px;
     background: #182236; border: 1px solid #1c2a3f; color: #e8eef8;
     border-radius: 10px; font-weight: 700; cursor: pointer;
   }
 
   /* Sticky add bar in popup */
   .popup-bet .bet-actions {
+    display: flex; flex-direction: row; width: 100%; gap: 8px;
     position: sticky; bottom: 0; background: #101827;
     padding: 10px 0 6px; margin-top: 8px; z-index: 5;
     border-top: 1px solid #1c2a3f;
   }
+  .popup-bet .bet-actions .like-btn { flex: 1; width: auto; }
 
   /* Collapsed splits */
   .hit-grid { display: none; }
@@ -1127,3 +1123,8 @@ th[data-key="line"], td.line-cell, td.line-stack {
     border-radius: 8px; font-size: 13px; cursor: pointer;
   }
 }
+
+.meta-wrap { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.meta-wrap .meta { margin-left: 0; }
+.refresh-btn { background: #182236; border: 1px solid #263652; color: #c5d0e0; border-radius: 8px; padding: 5px 10px; font-size: 12px; font-weight: 600; cursor: pointer; }
+.refresh-btn:hover { background: #21304b; color: #fff; }
