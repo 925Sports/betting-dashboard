@@ -832,7 +832,7 @@ function escapeHtml(s) {
 }
 
 function normName(s) {
-  return String(s || "").toLowerCase().replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim();
+  return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim();
 }
 
 function intelPlayer(name) {
@@ -1073,83 +1073,490 @@ function logBarLabel(g) {
 }
 
 
+const NBA_PROJ_STAT_ALIAS = {
+  "pts+rebs+asts": "pts+rebs+asts",
+  "points+rebounds+assists": "pts+rebs+asts",
+  "pointsreboundsassists": "pts+rebs+asts",
+  "pra": "pts+rebs+asts",
+  "pts+rebs": "pts+rebs",
+  "points+rebounds": "pts+rebs",
+  "pointsrebounds": "pts+rebs",
+  "pr": "pts+rebs",
+  "pts+asts": "pts+asts",
+  "points+assists": "pts+asts",
+  "pointsassists": "pts+asts",
+  "pa": "pts+asts",
+  "rebs+asts": "rebs+asts",
+  "rebounds+assists": "rebs+asts",
+  "reboundsassists": "rebs+asts",
+  "ra": "rebs+asts",
+  "points": "points",
+  "pts": "points",
+  "rebounds": "rebounds",
+  "rebs": "rebounds",
+  "reb": "rebounds",
+  "assists": "assists",
+  "asts": "assists",
+  "ast": "assists",
+  "3-pt made": "3-pt made",
+  "3pt made": "3-pt made",
+  "3-pointers made": "3-pt made",
+  "three pointers made": "3-pt made",
+  "threes": "3-pt made",
+  "3pm": "3-pt made",
+  "3-pt attempted": "3-pt attempted",
+  "3pt attempted": "3-pt attempted",
+  "3pa": "3-pt attempted",
+  "blocked shots": "blocked shots",
+  "blocks": "blocked shots",
+  "blks": "blocked shots",
+  "blk": "blocked shots",
+  "steals": "steals",
+  "stls": "steals",
+  "stl": "steals",
+  "blks+stls": "blks+stls",
+  "blocks+steals": "blks+stls",
+  "blockssteals": "blks+stls",
+  "stocks": "blks+stls",
+  "turnovers": "turnovers",
+  "tos": "turnovers",
+  "tov": "turnovers",
+  "fantasy score": "fantasy score",
+  "nba fantasy score": "fantasy score",
+  "fantasy": "fantasy score",
+  "fp": "fantasy score",
+  "free throws made": "free throws made",
+  "frees made": "free throws made",
+  "ftm": "free throws made",
+  "free throws attempted": "free throws attempted",
+  "frees attempts": "free throws attempted",
+  "fta": "free throws attempted",
+  "fg made": "fg made",
+  "field goals": "fg made",
+  "field goals made": "fg made",
+  "fgm": "fg made",
+  "fg attempted": "fg attempted",
+  "field goals attempted": "fg attempted",
+  "fga": "fg attempted",
+  "points q1": "points q1",
+  "pointsq1": "points q1",
+  "1q points": "points q1",
+  "rebounds q1": "rebounds q1",
+  "reboundsq1": "rebounds q1",
+  "1q rebounds": "rebounds q1",
+  "assists q1": "assists q1",
+  "assistsq1": "assists q1",
+  "1q assists": "assists q1",
+};
+
+function nbaProjStatKey(stat) {
+  const raw = String(stat || "").toLowerCase().replace(/\s+/g, " ").trim();
+  if (!raw) return "";
+  if (NBA_PROJ_STAT_ALIAS[raw]) return NBA_PROJ_STAT_ALIAS[raw];
+  const compact = raw.replace(/\s*\+\s*/g, "+").replace(/[^a-z0-9+ -]/g, "").trim();
+  if (NBA_PROJ_STAT_ALIAS[compact]) return NBA_PROJ_STAT_ALIAS[compact];
+  const tight = compact.replace(/[^a-z0-9+]/g, "");
+  return NBA_PROJ_STAT_ALIAS[tight] || compact;
+}
+
+function posSheetNum(v) {
+  if (v == null) return null;
+  const s = String(v).trim();
+  if (!s || /^#/.test(s) || /^(n\/a|na|null|nan|-)$/i.test(s)) return null;
+  const n = Number(s.replace(/,/g, ""));
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function indexNbaSheetProj(rows) {
+  const map = new Map();
+  (rows || []).forEach((row) => {
+    const player = String(row["Player Name"] || "").trim();
+    const statRaw = String(row["Stat Type"] || "").trim();
+    if (!player || !statRaw) return;
+    const sk = nbaProjStatKey(statRaw);
+    if (!sk) return;
+    const key = `${normName(player)}|${sk}`;
+    const odds = String(row["Odds Type"] || "").trim().toLowerCase();
+    const isStandard = odds === "standard" || odds === "";
+    const lineScore = posSheetNum(row["Line Score"]);
+    const rec = {
+      player,
+      stat: statRaw,
+      oddsType: odds || "standard",
+      isStandard,
+      line: lineScore,
+      avgProjected: posSheetNum(row["Average Projected"]),
+      dvpAdjusted: posSheetNum(row["DVP Adjusted"]),
+      totalProjection: posSheetNum(row["Total Projection"]),
+      underdogLine: posSheetNum(row["Underdog Line"]),
+      dvpProj: posSheetNum(row["DvP Projection"]),
+      avgLine: posSheetNum(row["Average Line"]),
+      truePointLine: posSheetNum(row["True Point Average Line"]),
+      fantasyScore: posSheetNum(row["NBA Fantasy Score"]),
+    };
+    const bucket = map.get(key) || { standard: null, byLine: new Map(), fallback: null };
+    if (lineScore != null) {
+      const lk = lineScore.toFixed(1);
+      const prev = bucket.byLine.get(lk);
+      if (!prev || (isStandard && !prev.isStandard) || (!prev.totalProjection && rec.totalProjection)) {
+        bucket.byLine.set(lk, rec);
+      }
+    }
+    if (isStandard) {
+      if (!bucket.standard || (!bucket.standard.totalProjection && rec.totalProjection)) {
+        bucket.standard = rec;
+      }
+    } else if (!bucket.fallback || (!bucket.fallback.totalProjection && rec.totalProjection)) {
+      bucket.fallback = rec;
+    }
+    map.set(key, bucket);
+  });
+  if (map.size) state.nbaSheetProj = map;
+  return map;
+}
+
+function nbaSheetProjOf(player, stat, line) {
+  const map = state.nbaSheetProj;
+  if (!map || !map.size || !player || !stat) return null;
+  const sk = nbaProjStatKey(stat);
+  if (!sk) return null;
+  const bucket = map.get(`${normName(player)}|${sk}`);
+  if (!bucket) return null;
+  const lineNum = Number(line);
+  const exact = Number.isFinite(lineNum) ? bucket.byLine.get(lineNum.toFixed(1)) : null;
+  const std = bucket.standard;
+  const base = std || exact || bucket.fallback;
+  if (!base) return null;
+  return {
+    stat: base.stat,
+    standardLine: std?.line ?? null,
+    matchedLine: exact?.line ?? base.line ?? null,
+    isStandardMatch: Boolean(std),
+    avgProjected: std?.avgProjected ?? exact?.avgProjected ?? bucket.fallback?.avgProjected ?? null,
+    dvpAdjusted: std?.dvpAdjusted ?? exact?.dvpAdjusted ?? bucket.fallback?.dvpAdjusted ?? null,
+    totalProjection: std?.totalProjection ?? exact?.totalProjection ?? bucket.fallback?.totalProjection ?? null,
+    underdogLine: std?.underdogLine ?? exact?.underdogLine ?? bucket.fallback?.underdogLine ?? null,
+    dvpProj: std?.dvpProj ?? exact?.dvpProj ?? bucket.fallback?.dvpProj ?? null,
+    avgLine: std?.avgLine ?? exact?.avgLine ?? bucket.fallback?.avgLine ?? null,
+    truePointLine: std?.truePointLine ?? exact?.truePointLine ?? bucket.fallback?.truePointLine ?? null,
+  };
+}
+
+function nbaBaselineProjection(focus, sheetRec, roster) {
+  const sk = nbaProjStatKey(focus?.stat);
+  const rosterStat = roster?.stats?.[sk] || {};
+  const isFp = isFantasyStat(focus?.stat);
+  const candidates = [
+    sheetRec?.totalProjection,
+    posSheetNum(focus?.projection),
+    rosterStat.totalProjection,
+    isFp ? roster?.fp : null,
+    sheetRec?.standardLine,
+    posSheetNum(displayLine(focus) ?? focus?.line),
+  ];
+  for (const v of candidates) {
+    if (v != null && Number.isFinite(Number(v)) && Number(v) > 0) return Number(v);
+  }
+  return null;
+}
+
+function nbaOnOffAbsence(injury) {
+  const s = String(injury || "").trim().toLowerCase();
+  if (!s) return { w: 0, label: "" };
+  if (s === "out" || s === "o" || s === "ofs") return { w: 1, label: "Out" };
+  if (s.startsWith("doubt")) return { w: 0.75, label: "Doubtful" };
+  if (s.startsWith("ques") || s === "q") return { w: 0.3, label: "Questionable" };
+  return { w: 0, label: "" };
+}
+
+function nbaLogSplitWithWithout(mateName, starName, team, stat) {
+  const logs = state.nbaLogMap;
+  if (!logs || !mateName || !starName) return null;
+  const mateGames = logs[normName(mateName)] || [];
+  const starGames = logs[normName(starName)] || [];
+  if (!mateGames.length || !starGames.length) return null;
+  const t = String(team || "").toUpperCase();
+  const starDates = new Set(
+    starGames
+      .filter((g) => (g.min || 0) > 0 && (!t || !g.team || g.team.toUpperCase() === t))
+      .map((g) => nbaDateKey(g.date))
+      .filter(Boolean)
+  );
+  if (!starDates.size) return null;
+  const withVals = [];
+  const withoutVals = [];
+  const withMins = [];
+  const withoutMins = [];
+  mateGames.forEach((g) => {
+    if (!(g.min > 0)) return;
+    if (t && g.team && g.team.toUpperCase() !== t) return;
+    const dk = nbaDateKey(g.date);
+    if (!dk) return;
+    const v = nbaStatValue(g, stat);
+    if (v == null) return;
+    if (starDates.has(dk)) {
+      withVals.push(v);
+      withMins.push(g.min);
+    } else {
+      withoutVals.push(v);
+      withoutMins.push(g.min);
+    }
+  });
+  if (withoutVals.length < 2 || !withVals.length) return null;
+  const avg = (arr) => arr.reduce((a, b) => a + b, 0) / arr.length;
+  const withAvg = avg(withVals);
+  const withoutAvg = avg(withoutVals);
+  const withMin = avg(withMins);
+  const withoutMin = avg(withoutMins);
+  const shrink = withoutVals.length / (withoutVals.length + 4);
+  const share = withVals.length / (withVals.length + withoutVals.length);
+  return {
+    source: "games",
+    withGp: withVals.length,
+    withoutGp: withoutVals.length,
+    withAvg,
+    withoutAvg,
+    withMin,
+    withoutMin,
+    delta: (withoutAvg - withAvg) * shrink * share,
+    minDelta: (withoutMin - withMin) * shrink * share,
+  };
+}
+
+function nbaOnOffEffectForStat(starName, mateName, team, baseProj, stat) {
+  const starKey = normName(starName);
+  const mateKey = normName(mateName);
+  const t = String(team || "").toUpperCase();
+  const isFp = isFantasyStat(stat);
+  const ww = (state.nbaWithWithout || []).find(
+    (r) => normName(r.absent) === starKey && normName(r.mate) === mateKey && (!t || r.team === t)
+  );
+  // Tier 1: Game-level With/Without when withoutGp >= 2 (ported from 925Sports/nba-dfs-data)
+  if (isFp && ww && ww.withoutGp >= 2) {
+    const total = ww.withGp + ww.withoutGp;
+    const share = total > 0 ? ww.withGp / total : 0;
+    return {
+      source: "games",
+      withGp: ww.withGp,
+      withoutGp: ww.withoutGp,
+      withAvg: ww.withFp,
+      withoutAvg: ww.withoutFp,
+      withMin: ww.withMin,
+      withoutMin: ww.withoutMin,
+      delta: ww.fpShr * share,
+      minDelta: ww.minShr * share,
+    };
+  }
+  if (!isFp) {
+    const logSplit = nbaLogSplitWithWithout(mateName, starName, t, stat);
+    if (logSplit) return logSplit;
+    if (ww && ww.withoutGp >= 2 && ww.baseFp > 0 && baseProj > 0) {
+      const total = ww.withGp + ww.withoutGp;
+      const share = total > 0 ? ww.withGp / total : 0;
+      const pct = Math.max(-0.2, Math.min(0.2, (ww.fpShr * share) / ww.baseFp));
+      return {
+        source: "games",
+        withGp: ww.withGp,
+        withoutGp: ww.withoutGp,
+        withAvg: +(baseProj * (1 - pct * 0.5)).toFixed(2),
+        withoutAvg: +(baseProj * (1 + pct)).toFixed(2),
+        withMin: ww.withMin,
+        withoutMin: ww.withoutMin,
+        delta: baseProj * pct,
+        minDelta: ww.minShr * share,
+      };
+    }
+  }
+  // Tier 2: Bench-stint On/Off rate from nba_onoff.csv using full-season FP_ON/MIN_ON & FP_OFF/MIN_OFF
+  // Clamped to 0.80..1.20 and shrunk by 0.25 * min(1, minOff / 150) (ported from 925Sports/nba-dfs-data)
+  const link = (state.nbaOnOff || []).find(
+    (r) => normName(r.player) === starKey && normName(r.teammate) === mateKey && (!t || r.team === t)
+  );
+  if (link && link.minOn >= 30 && link.minOff >= 18) {
+    const on = link.fpOn / link.minOn;
+    const off = link.fpOff / link.minOff;
+    if (on >= 0.35 && baseProj > 0) {
+      const ratio = Math.min(1.2, Math.max(0.8, off / on));
+      const trust = 0.25 * Math.min(1, link.minOff / 150);
+      return {
+        source: "stints",
+        onRate: on,
+        offRate: off,
+        minOn: link.minOn,
+        minOff: link.minOff,
+        ratio,
+        trust,
+        delta: (ratio - 1) * trust * baseProj,
+        minDelta: 0,
+      };
+    }
+  }
+  return null;
+}
+
 function onOffHtml(focus) {
   if (sportOf(focus) !== "NBA") return "";
   const roster = nbaRosterOf(focus.player);
-  const team = roster?.team || "";
+  const team = String(roster?.team || "").toUpperCase();
   const projMin = roster?.projMin || roster?.min || 30;
   const name = focus.player;
-  const stat = String(focus.stat || "").toLowerCase();
+  const nameKey = normName(name);
+  const line = Number(displayLine(focus) ?? focus.line);
+  const sheetRec = nbaSheetProjOf(name, focus.stat, line);
+  const baseProj = nbaBaselineProjection(focus, sheetRec, roster);
+  const isFp = isFantasyStat(focus.stat);
 
-  // Map prop to on/off columns
-  let onKey = "fpOn", offKey = "fpOff";
-  if (/point|pts/.test(stat) && !/rebs?|asts?|\+/.test(stat)) { onKey = "ptsOn"; offKey = "ptsOff"; }
-  else if (/rebound|rebs?/.test(stat) && !/\+/.test(stat)) { onKey = "rebOn"; offKey = "rebOff"; }
-  else if (/assist|asts?/.test(stat) && !/\+/.test(stat)) { onKey = "astOn"; offKey = "astOff"; }
-  else if (/3[- ]?pt|three|threes|3pm/.test(stat)) { onKey = "fg3mOn"; offKey = "fg3mOff"; }
-
-  const pairs = (state.nbaOnOff || []).filter(r => 
-    normName(r.teammate) === normName(name) && (!team || r.team === team)
+  const pairs = (state.nbaOnOff || []).filter(
+    (r) => normName(r.teammate) === nameKey && (!team || r.team === team) && r.minOn >= 30 && r.minOff >= 18 && (r.fpOn / r.minOn) >= 0.35
   );
-  if (!pairs.length) return "";
-  const onMin = pairs.reduce((s,r) => s + r.minOn, 0);
-  const onStat = pairs.reduce((s,r) => s + (r[onKey] || 0), 0);
-  const offMin = pairs.reduce((s,r) => s + r.minOff, 0);
-  const offStat = pairs.reduce((s,r) => s + (r[offKey] || 0), 0);
-  const onRate = onMin ? onStat / onMin : 0;
-  const offRate = offMin ? offStat / offMin : 0;
-  const onProj = +(onRate * projMin).toFixed(1);
-  const offProj = +(offRate * projMin).toFixed(1);
+  const wwMine = (state.nbaWithWithout || []).filter(
+    (r) => normName(r.mate) === nameKey && (!team || r.team === team) && r.withoutGp >= 2
+  );
+  if (!pairs.length && !wwMine.length) return "";
 
-  const helps = [];
-  const hurts = [];
-  pairs.forEach(r => {
-    const withR = r.minOn ? r.fpOn / r.minOn : 0;
-    const withoutR = r.minOff ? r.fpOff / r.minOff : 0;
-    const diff = withR - withoutR;
-    const row = { star: r.player, withR, withoutR, diff, withProj: +(withR * projMin).toFixed(1), withoutProj: +(withoutR * projMin).toFixed(1) };
-    if (diff > 0.001) helps.push(row); else hurts.push(row);
+  const teamRoster = (state.nbaRoster || []).filter(
+    (p) => (!team || String(p.team || "").toUpperCase() === team) && normName(p.name) !== nameKey
+  );
+  const injByStar = new Map();
+  teamRoster.forEach((p) => {
+    const abs = nbaOnOffAbsence(p.injury);
+    if (abs.w > 0) injByStar.set(normName(p.name), { p, ...abs });
   });
-  helps.sort((a,b) => b.diff - a.diff);
-  hurts.sort((a,b) => a.diff - b.diff);
+
+  // Compute combined On/Off adjustment for currently Out / Doubtful / Questionable teammates
+  const activeParts = [];
+  if (baseProj > 0) {
+    teamRoster.forEach((p) => {
+      const abs = nbaOnOffAbsence(p.injury);
+      if (!(abs.w > 0.01)) return;
+      const mins = Math.max(p.projMin || 0, p.min || 0);
+      if (mins > 0 && mins < 14) return;
+      const eff = nbaOnOffEffectForStat(p.name, name, team, baseProj, focus.stat);
+      if (!eff) return;
+      activeParts.push({ star: p.name, label: abs.label, w: abs.w, eff, deltaW: eff.delta * abs.w, minW: (eff.minDelta || 0) * abs.w });
+    });
+  }
+  activeParts.sort((a, b) => Math.abs(b.deltaW) - Math.abs(a.deltaW));
+  let totalDelta = 0;
+  let totalMinDelta = 0;
+  activeParts.forEach((x, i) => {
+    const damp = 1 / (1 + 0.45 * i);
+    x.applied = x.deltaW * damp;
+    totalDelta += x.applied;
+    totalMinDelta += x.minW * damp;
+  });
+  if (baseProj > 0) {
+    const capDown = isFp ? Math.min(12, baseProj * 0.25) : baseProj * 0.25;
+    const capUp = isFp ? Math.min(12, baseProj * 0.35) : baseProj * 0.35;
+    totalDelta = Math.max(-capDown, Math.min(capUp, totalDelta));
+  }
+  const adjProj = baseProj > 0 ? Math.max(0, baseProj + totalDelta) : null;
+
+  // Build teammate table combining full-season FP/min stint rates + shrunk/game-level stat projections
+  const seen = new Set();
+  const rows = [];
+  const addTeammate = (starName, link) => {
+    const sk = normName(starName);
+    if (!sk || seen.has(sk)) return;
+    seen.add(sk);
+    const onR = link && link.minOn > 0 ? link.fpOn / link.minOn : null;
+    const offR = link && link.minOff > 0 ? link.fpOff / link.minOff : null;
+    const eff = baseProj > 0 ? nbaOnOffEffectForStat(starName, name, team, baseProj, focus.stat) : null;
+    if (!eff && (onR == null || offR == null)) return;
+    const withProj = eff?.source === "games"
+      ? +eff.withAvg.toFixed(1)
+      : (baseProj > 0 ? +baseProj.toFixed(1) : (onR != null ? +(onR * projMin).toFixed(1) : null));
+    const withoutProj = eff?.source === "games"
+      ? +eff.withoutAvg.toFixed(1)
+      : (baseProj > 0 && eff ? +(baseProj + eff.delta).toFixed(1) : (offR != null ? +(offR * projMin).toFixed(1) : null));
+    const diffRate = (onR != null && offR != null) ? (offR - onR) : null;
+    const delta = eff ? eff.delta : (withoutProj != null && withProj != null ? withoutProj - withProj : 0);
+    const inj = injByStar.get(sk);
+    rows.push({
+      star: starName,
+      injLabel: inj?.label || "",
+      onR,
+      offR,
+      diffRate,
+      withProj,
+      withoutProj,
+      delta,
+      source: eff?.source || "stints",
+      sample: eff?.source === "games"
+        ? `${eff.withGp}/${eff.withoutGp} GP`
+        : (link ? `${Math.round(link.minOn)}/${Math.round(link.minOff)}m` : ""),
+    });
+  };
+  pairs.forEach((r) => addTeammate(r.player, r));
+  wwMine.forEach((w) => addTeammate(w.absent, null));
+  if (!rows.length) return "";
+
+  const boostWhenOff = rows.filter((r) => r.delta > 0.05 || (r.diffRate != null && r.diffRate > 0.001)).sort((a, b) => b.delta - a.delta);
+  const helpsWhenOn = rows.filter((r) => !(r.delta > 0.05 || (r.diffRate != null && r.diffRate > 0.001))).sort((a, b) => a.delta - b.delta);
 
   const table = (list, title) => list.length ? `<h4 class="popup-h" style="margin-top:12px">${title}</h4>
-    <table class="popup-table"><thead><tr><th>With</th><th>With rate</th><th>Without</th><th>Diff</th><th>With proj</th><th>Without proj</th></tr></thead>
-    <tbody>${list.slice(0,8).map(r => `<tr>
-      <td>${escapeHtml(r.star)}</td>
-      <td>${r.withR.toFixed(3)}</td>
-      <td>${r.withoutR.toFixed(3)}</td>
-      <td class="${r.diff > 0 ? "pct good" : "pct bad"}">${r.diff > 0 ? "+" : ""}${r.diff.toFixed(3)}</td>
-      <td>${r.withProj}</td>
-      <td>${r.withoutProj}</td>
+    <table class="popup-table"><thead><tr><th>Teammate</th><th>On FP/m</th><th>Off FP/m</th><th>Sample</th><th>With</th><th>Without</th><th>Est. Δ</th></tr></thead>
+    <tbody>${list.slice(0, 8).map((r) => `<tr>
+      <td>${escapeHtml(r.star)}${r.injLabel ? ` <span class="badge">${escapeHtml(r.injLabel)}</span>` : ""}</td>
+      <td>${r.onR != null ? r.onR.toFixed(2) : "—"}</td>
+      <td>${r.offR != null ? r.offR.toFixed(2) : "—"}</td>
+      <td>${escapeHtml(r.sample)}</td>
+      <td>${r.withProj != null ? r.withProj.toFixed(1) : "—"}</td>
+      <td>${r.withoutProj != null ? r.withoutProj.toFixed(1) : "—"}</td>
+      <td class="${r.delta > 0 ? "pct good" : r.delta < 0 ? "pct bad" : ""}">${r.delta > 0 ? "+" : ""}${r.delta.toFixed(1)}</td>
     </tr>`).join("")}</tbody></table>` : "";
 
+  const driverText = activeParts.length
+    ? `<div class="corr-why" style="margin-top:4px">Active injury impact: ${activeParts.map((x) => `${escapeHtml(x.star)} (${escapeHtml(x.label)}) ${x.applied >= 0 ? "+" : ""}${x.applied.toFixed(1)}`).join(" · ")}</div>`
+    : "";
+
   return `<div class="popup-stat" style="margin:10px 0">
-    <b>On/Off Court</b> · proj min ${projMin.toFixed(0)}
-    <div>On court proj: <b>${onProj}</b> · Off court proj: <b>${offProj}</b></div>
+    <b>On/Off Court</b> · proj min ${projMin.toFixed(0)}${Math.abs(totalMinDelta) >= 0.5 ? ` → ${(projMin + totalMinDelta).toFixed(0)}` : ""}
+    ${baseProj != null ? `<div>Baseline proj: <b>${baseProj.toFixed(1)}</b>${activeParts.length && adjProj != null ? ` · Injury-adj proj: <b>${adjProj.toFixed(1)}</b> (${totalDelta >= 0 ? "+" : ""}${totalDelta.toFixed(1)})` : ""}</div>` : ""}
+    ${driverText}
   </div>
-  ${table(helps, "Helps when on")}
-  ${table(hurts, "Hurts when on")}
-  <div class="corr-why" style="margin-top:6px">Positive diff = higher rate with the star on the court. </div>`;
+  ${table(boostWhenOff, "Boost when teammate is off")}
+  ${table(helpsWhenOn, "Better with teammate on")}
+  <div class="corr-why" style="margin-top:6px">Uses full-season game splits when ≥2 games missed, or clamped/shrunk FP/min stints (min 30 on / 18 off) anchored to this stat's baseline.</div>`;
 }
 
 function renderProjectionsChart(focus) {
   if (sportOf(focus) !== "NBA") return "";
   const roster = nbaRosterOf(focus.player);
-  if (!roster) return `<div class="muted">No projection data for this player yet.</div>`;
   const line = Number(displayLine(focus) ?? focus.line);
   if (!Number.isFinite(line)) return `<div class="muted">No line on this bet.</div>`;
   const side = String(focus.side || "Over").toLowerCase();
-  const sk = String(focus.stat || "").toLowerCase().replace(/[^a-z0-9+]/g, "");
-  const statProj = roster.stats?.[sk] || {};
+  const sk = nbaProjStatKey(focus.stat);
+  const sheetRec = nbaSheetProjOf(focus.player, focus.stat, line);
+  const rosterStat = roster?.stats?.[sk] || {};
+  const isFp = isFantasyStat(focus.stat);
+
+  if (!sheetRec && !roster) {
+    return `<div class="muted">${state.nbaSheetProjLoading || state.nbaRosterLoading ? "Loading NBA projections…" : "No projection data for this player yet."}</div>`;
+  }
+
+  const stdLine = sheetRec?.standardLine ?? null;
+  const dvpAdjusted = sheetRec?.dvpAdjusted ?? rosterStat.dvpAdjusted ?? (isFp ? roster?.dvpAdjusted : null);
+  const totalProjection = sheetRec?.totalProjection ?? posSheetNum(focus.projection) ?? rosterStat.totalProjection ?? (isFp ? (roster?.totalProjection ?? roster?.fp) : null);
+  const avgProjected = sheetRec?.avgProjected ?? rosterStat.avgProjected ?? (isFp ? roster?.avgProjected : null);
+  const trueAvgLine = sheetRec?.truePointLine ?? sheetRec?.avgLine ?? null;
+  const underdogLine = sheetRec?.underdogLine ?? rosterStat.underdogLine ?? (isFp ? roster?.underdogLine : null);
+
+  const showSeparateStd = stdLine != null && Math.abs(stdLine - line) > 0.01;
   const bars = [
-    { label: "DVP Adj", value: statProj.dvpAdjusted ?? roster.dvpAdjusted },
-    { label: "Total Proj", value: statProj.totalProjection ?? roster.totalProjection },
-    { label: "Avg Proj", value: statProj.avgProjected ?? roster.avgProjected },
-    { label: "Line", value: line, isLine: true },
-    { label: "UD Line", value: statProj.underdogLine ?? roster.underdogLine },
+    { label: "DVP Adj", value: dvpAdjusted },
+    { label: "Total Proj", value: totalProjection },
+    { label: "Avg Proj", value: avgProjected },
+    ...((dvpAdjusted == null && avgProjected == null && trueAvgLine != null) ? [{ label: "True Avg", value: trueAvgLine }] : []),
+    ...(showSeparateStd ? [{ label: "Std Line", value: stdLine, isLine: true }] : []),
+    { label: showSeparateStd ? "Bet Line" : (stdLine != null ? "Std Line" : "Line"), value: line, isLine: true },
+    { label: "UD Line", value: underdogLine },
   ].filter((b) => b.value != null && Number.isFinite(Number(b.value)));
-  if (bars.length < 2) return `<div class="muted">Projection data not available for this player.</div>`;
+
+  if (bars.length < 2) {
+    return `<div class="muted">No matching PP+CD projection data for ${escapeHtml(focus.player)} (${escapeHtml(focus.stat || "this stat")}).</div>`;
+  }
+
   const max = Math.max(...bars.map((b) => Number(b.value)), line) * 1.1;
   const trackH = 140;
   const barHtml = bars.map((b) => {
@@ -1158,17 +1565,25 @@ function renderProjectionsChart(focus) {
     const favorable = b.isLine ? false : (side === "over" ? v > line : v < line);
     const cls = b.isLine ? "log-bar" : (favorable ? "log-bar over" : "log-bar under");
     return `<div class="log-col" title="${escapeHtml(b.label)}: ${v.toFixed(1)}">
-      <div class="log-val ${favorable ? "over" : "under"}">${v.toFixed(1)}</div>
+      <div class="log-val ${b.isLine ? "" : (favorable ? "over" : "under")}">${v.toFixed(1)}</div>
       <div class="log-track">
         <b class="${cls}" style="height:${hPx}px"></b>
       </div>
       <div class="log-lab">${escapeHtml(b.label)}</div>
     </div>`;
   }).join("");
-  return `<div class="chart-row">
+
+  const metaBits = [
+    escapeHtml(sheetRec?.stat || focus.stat || ""),
+    stdLine != null ? `PP Std Line: <b>${stdLine.toFixed(1)}</b>` : "",
+    totalProjection != null ? `Total Proj: <b>${Number(totalProjection).toFixed(1)}</b>` : "",
+  ].filter(Boolean).join(" · ");
+
+  return `${metaBits ? `<div class="popup-stat" style="margin-bottom:8px">${metaBits}</div>` : ""}
+  <div class="chart-row">
     <div class="log-bars" style="--slots:${bars.length}">${barHtml}</div>
   </div>
-  <div class="corr-why" style="margin-top:6px">Green is on the favorable side of the line for this ${escapeHtml(focus.side || "Over")}.</div>`;
+  <div class="corr-why" style="margin-top:6px">Matched by player + stat type from PP+CD standard lines. Green is on the favorable side of the line for this ${escapeHtml(focus.side || "Over")}.</div>`;
 }
 
 function renderSplitChart(focus, recs, mode) {
@@ -3505,6 +3920,7 @@ function nbaTeamBoard(name) {
 const NBA_LOG_CSV = "https://raw.githubusercontent.com/925Sports/nba-dfs-data/refs/heads/main/nba_game_log.csv";
 const NBA_STATS_CSV = "https://raw.githubusercontent.com/925Sports/nba-dfs-data/main/nba_stats.csv";
 const NBA_ONOFF_CSV = "https://raw.githubusercontent.com/925Sports/nba-dfs-data/main/nba_onoff.csv";
+const NBA_WW_CSV = "https://raw.githubusercontent.com/925Sports/nba-dfs-data/main/nba_with_without.csv";
 const NBA_STARTERS_CSV = "https://raw.githubusercontent.com/925Sports/nba-dfs-data/main/projected_starters.csv";
 const NBA_SEASON_START = Date.UTC(2026, 9, 1);
 
@@ -3726,30 +4142,52 @@ function parseNbaStatsCsv(text) {
     if (Number.isFinite(pmin) && pmin > 0) rec.projMin = Math.max(rec.projMin || 0, pmin);
     const fp = Number(c[idx["Projected FP"]]);
     if (Number.isFinite(fp) && fp > 0 && (rec.fp == null || fp > rec.fp)) rec.fp = fp;
+    if (!rec.stats) rec.stats = {};
     const statType = (c[idx["Stat Type"]] || "").trim();
     const oddsType = (c[idx["Odds Type"]] || "").toLowerCase();
     const isStandard = oddsType === "standard" || oddsType === "";
+    const avgP = posSheetNum(c[idx["Average Projected"]]);
+    const dvpA = posSheetNum(c[idx["DVP Adjusted"]]);
+    const totP = posSheetNum(c[idx["Total Projection"]]);
+    const udL = posSheetNum(c[idx["Underdog Line"]]);
     if (statType && isStandard) {
-      if (!rec.stats) rec.stats = {};
-      const sk = statType.toLowerCase().replace(/[^a-z0-9+]/g, "");
-      if (!rec.stats[sk]) rec.stats[sk] = {};
-      const avgP = Number(c[idx["Average Projected"]]);
-      const dvpA = Number(c[idx["DVP Adjusted"]]);
-      const totP = Number(c[idx["Total Projection"]]);
-      const udL = Number(c[idx["Underdog Line"]]);
-      if (Number.isFinite(avgP) && avgP > 0) rec.stats[sk].avgProjected = avgP;
-      if (Number.isFinite(dvpA) && dvpA > 0) rec.stats[sk].dvpAdjusted = dvpA;
-      if (Number.isFinite(totP) && totP > 0) rec.stats[sk].totalProjection = totP;
-      if (Number.isFinite(udL) && udL > 0) rec.stats[sk].underdogLine = udL;
+      const sk = nbaProjStatKey(statType);
+      if (sk) {
+        if (!rec.stats[sk]) rec.stats[sk] = {};
+        if (avgP != null) rec.stats[sk].avgProjected = avgP;
+        if (dvpA != null) rec.stats[sk].dvpAdjusted = dvpA;
+        if (totP != null) rec.stats[sk].totalProjection = totP;
+        if (udL != null) rec.stats[sk].underdogLine = udL;
+      }
+    } else if (!statType && (avgP != null || dvpA != null || totP != null || udL != null)) {
+      // nba_stats.csv without Stat Type holds Fantasy Score projections
+      const fsk = "fantasy score";
+      if (!rec.stats[fsk]) rec.stats[fsk] = {};
+      if (avgP != null && rec.stats[fsk].avgProjected == null) rec.stats[fsk].avgProjected = avgP;
+      if (dvpA != null && rec.stats[fsk].dvpAdjusted == null) rec.stats[fsk].dvpAdjusted = dvpA;
+      if (totP != null && rec.stats[fsk].totalProjection == null) rec.stats[fsk].totalProjection = totP;
+      if (udL != null && rec.stats[fsk].underdogLine == null) rec.stats[fsk].underdogLine = udL;
     }
-    const avgP = Number(c[idx["Average Projected"]]);
-    if (Number.isFinite(avgP) && avgP > 0 && rec.avgProjected == null) rec.avgProjected = avgP;
-    const dvpA = Number(c[idx["DVP Adjusted"]]);
-    if (Number.isFinite(dvpA) && dvpA > 0 && rec.dvpAdjusted == null) rec.dvpAdjusted = dvpA;
-    const totP = Number(c[idx["Total Projection"]]);
-    if (Number.isFinite(totP) && totP > 0 && rec.totalProjection == null) rec.totalProjection = totP;
-    const udL = Number(c[idx["Underdog Line"]]);
-    if (Number.isFinite(udL) && udL > 0 && rec.underdogLine == null) rec.underdogLine = udL;
+    const statCols = [
+      ["Points", "points"], ["Rebounds", "rebounds"], ["Assists", "assists"], ["Threes", "3-pt made"],
+      ["Blocks", "blocked shots"], ["Steals", "steals"], ["Turnovers", "turnovers"],
+      ["PointsReboundsAssists", "pts+rebs+asts"], ["PointsRebounds", "pts+rebs"],
+      ["PointsAssists", "pts+asts"], ["ReboundsAssists", "rebs+asts"], ["BlocksSteals", "blks+stls"],
+      ["FreeThrowsAttempts", "free throws attempted"], ["FreeThrowsMade", "free throws made"],
+      ["FieldGoals", "fg made"], ["AssistsQ1", "assists q1"], ["ReboundsQ1", "rebounds q1"],
+      ["PointsQ1", "points q1"], ["Fantasy Score", "fantasy score"],
+    ];
+    statCols.forEach(([col, sk]) => {
+      if (idx[col] == null) return;
+      const val = posSheetNum(c[idx[col]]);
+      if (val == null) return;
+      if (!rec.stats[sk]) rec.stats[sk] = {};
+      if (rec.stats[sk].totalProjection == null) rec.stats[sk].totalProjection = val;
+    });
+    if (avgP != null && rec.avgProjected == null) rec.avgProjected = avgP;
+    if (dvpA != null && rec.dvpAdjusted == null) rec.dvpAdjusted = dvpA;
+    if (totP != null && rec.totalProjection == null) rec.totalProjection = totP;
+    if (udL != null && rec.underdogLine == null) rec.underdogLine = udL;
     by.set(key, rec);
   });
   return [...by.values()];
@@ -3802,30 +4240,82 @@ async function loadNbaOnOff() {
     if (!res.ok) throw new Error(String(res.status));
     const rows = parseCsvGrid(await res.text());
     if (!rows.length) { state.nbaOnOff = []; return state.nbaOnOff; }
-    const head = rows[0].map(h => h.trim());
-    const idx = Object.fromEntries(head.map((h,i)=>[h,i]));
-    const num = (k) => Number(c[idx[k]]) || 0;
-    state.nbaOnOff = rows.slice(1).map(c => ({
-      team: c[idx.TEAM] || "",
-      player: c[idx.PLAYER] || "",
-      teammate: c[idx.TEAMMATE] || "",
-      minOn: num("MIN_ON"),
-      minOff: num("MIN_OFF"),
-      fpOn: num("FP_ON"),
-      fpOff: num("FP_OFF"),
-      ptsOn: num("PTS_ON"),
-      ptsOff: num("PTS_OFF"),
-      rebOn: num("REB_ON"),
-      rebOff: num("REB_OFF"),
-      astOn: num("AST_ON"),
-      astOff: num("AST_OFF"),
-      fg3mOn: num("FG3M_ON"),
-      fg3mOff: num("FG3M_OFF"),
-    })).filter(r => r.teammate && r.minOn >= 20 && r.minOff >= 20);
+    const head = rows[0].map((h) => h.trim());
+    const idx = Object.fromEntries(head.map((h, i) => [h, i]));
+    const num = (c, k) => (idx[k] != null ? (Number(c[idx[k]]) || 0) : 0);
+    state.nbaOnOff = rows.slice(1).map((c) => ({
+      team: String(c[idx.TEAM] || "").trim().toUpperCase(),
+      player: String(c[idx.PLAYER] || "").trim(),
+      teammate: String(c[idx.TEAMMATE] || "").trim(),
+      minOn: num(c, "MIN_ON"),
+      minOff: num(c, "MIN_OFF"),
+      fpOn: num(c, "FP_ON"),
+      fpOff: num(c, "FP_OFF"),
+      repl: num(c, "REPL_MIN"),
+      playGp: num(c, "PLAY_GP"),
+      playMin: num(c, "PLAY_MIN"),
+      missGp: num(c, "MISS_GP"),
+      missMin: num(c, "MISS_MIN"),
+    })).filter((r) => r.player && r.teammate);
   } catch (_) { state.nbaOnOff = []; }
   state.nbaOnOffLoading = false;
   refreshNbaViews();
   return state.nbaOnOff;
+}
+
+async function loadNbaWithWithout() {
+  if (state.nbaWithWithout || state.nbaWwLoading) return state.nbaWithWithout || [];
+  state.nbaWwLoading = true;
+  try {
+    const res = await fetch(NBA_WW_CSV, { cache: "no-cache" });
+    if (!res.ok) throw new Error(String(res.status));
+    const rows = parseCsvGrid(await res.text());
+    if (!rows.length) { state.nbaWithWithout = []; return state.nbaWithWithout; }
+    const head = rows[0].map((h) => h.trim());
+    const idx = Object.fromEntries(head.map((h, i) => [h, i]));
+    const num = (c, k) => (idx[k] != null ? (Number(c[idx[k]]) || 0) : 0);
+    state.nbaWithWithout = rows.slice(1).map((c) => ({
+      team: String(c[idx.TEAM] || "").trim().toUpperCase(),
+      absent: String(c[idx.ABSENT_PLAYER] || "").trim(),
+      mate: String(c[idx.TEAMMATE] || "").trim(),
+      absentGp: num(c, "ABSENT_GP"),
+      absentMin: num(c, "ABSENT_AVG_MIN"),
+      withGp: num(c, "WITH_GP"),
+      withMin: num(c, "WITH_MIN"),
+      withFp: num(c, "WITH_FP"),
+      withFppm: num(c, "WITH_FPPM"),
+      withUsg: num(c, "WITH_USG40"),
+      withoutGp: num(c, "WITHOUT_GP"),
+      withoutMin: num(c, "WITHOUT_MIN"),
+      withoutFp: num(c, "WITHOUT_FP"),
+      withoutFppm: num(c, "WITHOUT_FPPM"),
+      withoutUsg: num(c, "WITHOUT_USG40"),
+      baseGp: num(c, "BASE_GP"),
+      baseMin: num(c, "BASE_MIN"),
+      baseFp: num(c, "BASE_FP"),
+      minShr: num(c, "MIN_DELTA_SHRUNK"),
+      fpShr: num(c, "FP_DELTA_SHRUNK"),
+      lastWithout: String(c[idx.LAST_WITHOUT] || "").trim(),
+    })).filter((r) => r.absent && r.mate && r.team);
+  } catch (_) { state.nbaWithWithout = []; }
+  state.nbaWwLoading = false;
+  refreshNbaViews();
+  return state.nbaWithWithout;
+}
+
+async function loadNbaSheetProj() {
+  if (state.nbaSheetProj || state.nbaSheetProjLoading || !PP_SHEET_CSV.NBA) return state.nbaSheetProj || new Map();
+  state.nbaSheetProjLoading = true;
+  try {
+    const res = await fetch(PP_SHEET_CSV.NBA, { cache: "no-cache" });
+    if (!res.ok) throw new Error(String(res.status));
+    indexNbaSheetProj(parseCsvRows(await res.text()));
+  } catch (_) {
+    if (!state.nbaSheetProj) state.nbaSheetProj = new Map();
+  }
+  state.nbaSheetProjLoading = false;
+  refreshNbaViews();
+  return state.nbaSheetProj;
 }
 
 async function loadNbaStarters() {
@@ -6566,6 +7056,7 @@ async function injectFantasyFromSheet(props) {
       const res = await fetch(PP_SHEET_CSV[sport], { cache: "no-cache" });
       if (!res.ok) continue;
       parsed = parseCsvRows(await res.text());
+      if (sport === "NBA" && parsed.length) indexNbaSheetProj(parsed);
     } catch (_) {
       continue;
     }
@@ -6681,6 +7172,8 @@ async function loadData() {
       loadNbaLogs();
       loadNbaRoster();
       loadNbaOnOff();
+      loadNbaWithWithout();
+      loadNbaSheetProj();
       loadNbaStarters();
     }
     const sport = sportEarly;
