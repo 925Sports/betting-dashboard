@@ -40,6 +40,9 @@ const BOOKS = [
   { key: "betus", label: "BUS", name: "BetUS", color: "#2E7D32", dfs: false, on: false, logo: "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRxDsdHZiNvjwjr9siD-voOquXBP8n4Gn1PnKGA7Nij9w&s" },
   { key: "fanatics", label: "FAN", name: "Fanatics", color: "#E1062A", dfs: false, on: false, logo: "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSSux_F3VXmZFaIhASk929Dlir6zaoojrqsQnny1bU_w7kr428BXiCWnv0&s=10" },
   { key: "mybookieag", label: "MB", name: "MyBookie", color: "#F5A623", dfs: false, on: false, logo: "https://play-lh.googleusercontent.com/4xoo_moz_ctNrvD9dwcZhUKBOxD6fJJlL1z6LBlRe1NvAS_Ga2ahPlJpY10nNVEtVZbvp7jpC6brEF6PCA6V" },
+  { key: "dabble", label: "DAB", name: "Dabble", color: "#7B61FF", dfs: true, on: false },
+  { key: "betr", label: "BETR", name: "Betr", color: "#00D084", dfs: true, on: false },
+  { key: "polymarket", label: "POLY", name: "Polymarket", color: "#2E5CFF", dfs: false, exchange: true, on: false },
 ];
 
 const PP_BE = { 2: 57.74, 3: 58.48, 4: 56.23, 5: 54.93, 6: 54.09 };
@@ -662,6 +665,18 @@ function fmtWhen(iso) {
   }) + " CT";
 }
 
+function fmtFreshness(iso) {
+  const d = parseWhen(iso);
+  if (!d) return "Unknown";
+  const base = fmtWhen(iso);
+  const mins = Math.max(0, Math.round((Date.now() - d.getTime()) / 60000));
+  if (mins < 1) return `${base} (just now)`;
+  if (mins < 60) return `${base} (${mins}m ago)${mins > 45 ? " · stale" : ""}`;
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return `${base} (${hrs}h ${rem}m ago · stale)`;
+}
+
 function hasStarted(iso) {
   const d = parseWhen(iso);
   return !!(d && d.getTime() <= Date.now());
@@ -760,6 +775,7 @@ const BOOK_ALIAS = {
   betr_us: "betr",
   betr_us_dfs: "betr",
   betr_dfs: "betr",
+  polymarket_us: "polymarket",
 };
 function canonBook(k) { return BOOK_ALIAS[String(k || "")] || k; }
 
@@ -1033,7 +1049,8 @@ function vsOppSplit(games, stat, line, side, opp) {
 
 function upcomingOpp(focus) {
   if (sportOf(focus) === "NBA") {
-    const mine = nbaLogs(focus.player)[0]?.team || nbaRosterOf(focus.player)?.team || "";
+    const rawMine = nbaLogs(focus.player)[0]?.team || nbaRosterOf(focus.player)?.team || "";
+    const mine = nbaTeam(rawMine)?.abbr || rawMine.toUpperCase();
     const home = nbaTeam(focus.home_team)?.abbr || "";
     const away = nbaTeam(focus.away_team)?.abbr || "";
     if (mine && home && mine === home) return away;
@@ -1736,7 +1753,7 @@ function kalshiThreshold(title) {
 }
 
 function kalshiOffer(row) {
-  if (!state.booksOn.has("kalshi")) return null;
+  if (state.view !== "kalshi" && !state.booksOn.has("kalshi")) return null;
   const player = nameKey(row.player);
   const last = player.split(" ").pop();
   const list = state.kalshiByFull?.get(player)
@@ -1753,7 +1770,7 @@ function kalshiOffer(row) {
     return true;
   });
   if (!hits.length) return null;
-  const target = Number.isFinite(line) ? (under ? line : Math.ceil(line + 1e-9)) : null;
+  const target = Number.isFinite(line) ? (isHalfLine(line) ? Math.ceil(line + 1e-9) : (under ? line : Math.ceil(line + 1e-9))) : null;
   hits.sort((a, b) => {
     const ta = kalshiThreshold(a.title);
     const tb = kalshiThreshold(b.title);
@@ -1816,10 +1833,12 @@ function bookOffer(row, key) {
   if (key === "kalshi") return kalshiOffer(row);
   const meta = BOOK_BY_KEY[key];
   if (meta?.dfs) {
-    const src = row.dfs?.[key] || null;
-    if (!src) return null;
-    if (key === "prizepicks") return { ...src, price: -117 };
-    return src;
+    const dfsMap = mergeBooks(row.dfs);
+    const src = dfsMap[key] || row.dfs?.[key] || null;
+    if (src) {
+      if (key === "prizepicks") return { ...src, price: -117 };
+      return src;
+    }
   }
   const books = mergeBooks(siblingBooks(row));
   return books[key] || row.books?.[key] || null;
@@ -1843,7 +1862,7 @@ function isStandardUd(r) {
 }
 
 function isStandardExchange(r, key) {
-  const b = r.books?.[key];
+  const b = mergeBooks(r.books)?.[key] || r.books?.[key];
   if (!b || b.price == null) return false;
   const px = Number(b.price);
   if (!Number.isFinite(px) || Math.abs(px) < 100 || Math.abs(px) >= 2500) return false;
@@ -2893,7 +2912,7 @@ function renderVolume() {
   </tr>`).join("");
   $("volumeEmpty").style.display = rows.length ? "none" : "block";
   $("count").textContent = `${rows.length} Kalshi markets · slate ${moneyShort(slate) || "$0"}`;
-  $("updated").textContent = `Updated ${fmtWhen(state.data?.updated)} · Kalshi volume`;
+  $("updated").textContent = `Updated ${fmtFreshness(state.data?.updated)} · Kalshi volume`;
 }
 
 function renderTicker() {
@@ -3440,15 +3459,18 @@ function previewUsage(sample) {
   </div>`;
 }
 
-function bestGameBook(books, market, side) {
+function bestGameBook(books, market, side, targetLine) {
   let best = null;
+  const want = targetLine != null && Number.isFinite(Number(targetLine)) ? Number(targetLine) : null;
   Object.entries(books || {}).forEach(([k, pack]) => {
     const rec = pack?.[market];
     const price = Number(rec?.[side]);
     if (!Number.isFinite(price) || Math.abs(price) < 100 || Math.abs(price) > 2000) return;
+    if (want != null && rec?.line != null && Number.isFinite(Number(rec.line)) && Math.abs(Number(rec.line) - want) > 0.05) return;
     const book = canonBook(k);
     if (!best || price > Number(best.price)) best = { book, price, line: rec.line };
   });
+  if (!best && want != null) return bestGameBook(books, market, side, null);
   return best;
 }
 
@@ -3484,13 +3506,14 @@ function espnGame(sample) {
 }
 
 function previewGameMarkets(sample) {
-  const listed = (state.data?.games || []).find((g) => sameGame(g, sample)) || sample;
+  const rawListed = (state.data?.games || []).find((g) => sameGame(g, sample)) || sample;
+  const listed = { ...rawListed };
   const espn = espnGame(sample);
-  const home = abbr(listed.home_team) || listed.home_team || "Home";
-  const away = abbr(listed.away_team) || listed.away_team || "Away";
+  const home = abbr(listed.home_team, listed) || listed.home_team || "Home";
+  const away = abbr(listed.away_team, listed) || listed.away_team || "Away";
   const books = { ...(listed.books || {}) };
   if (espn) {
-    const dk = books.draftkings || {};
+    const dk = { ...(books.draftkings || {}) };
     if (espn.ml_home != null || espn.ml_away != null) {
       dk.ml = { home: espn.ml_home, away: espn.ml_away };
       if (listed.ml_home == null) listed.ml_home = espn.ml_home;
@@ -3515,8 +3538,8 @@ function previewGameMarkets(sample) {
       market: "Spread",
       a: homeSpread,
       b: awaySpread,
-      oa: bestGameBook(books, "spread", "home"),
-      ob: bestGameBook(books, "spread", "away"),
+      oa: bestGameBook(books, "spread", "home", n),
+      ob: bestGameBook(books, "spread", "away", n),
       leanA: listed.spread_proj != null && n != null ? Number(listed.spread_proj) < n : null,
       ka: null, kb: null, kkind: "cover",
     });
@@ -3526,8 +3549,8 @@ function previewGameMarkets(sample) {
       market: "Total",
       a: t != null ? `Over ${t}` : "Over",
       b: t != null ? `Under ${t}` : "Under",
-      oa: bestGameBook(books, "total", "over"),
-      ob: bestGameBook(books, "total", "under"),
+      oa: bestGameBook(books, "total", "over", t),
+      ob: bestGameBook(books, "total", "under", t),
       leanA: listed.total_proj != null && t != null ? Number(listed.total_proj) > t : null,
     });
   }
@@ -3546,8 +3569,10 @@ function previewGameMarkets(sample) {
   const k = state.data?.kalshi || {};
   const kWin = kalshiSides(k.ml, listed, "win");
   const kCov = kalshiSides(k.spread, listed, "cover");
+  const kTot = kalshiSides(k.total, listed, "total");
   const winPair = (kWin.home?.dollar || 0) + (kWin.away?.dollar || 0);
   const covPair = (kCov.home?.dollar || 0) + (kCov.away?.dollar || 0);
+  const totPair = (kTot.over?.dollar || 0) + (kTot.under?.dollar || 0);
   rows.forEach((r) => {
     if (r.market === "Moneyline") {
       r.ka = kWin.home; r.kb = kWin.away;
@@ -3561,6 +3586,12 @@ function previewGameMarkets(sample) {
       r.sb = volShare(kCov.away?.dollar, covPair);
       r.kw = "spread";
     }
+    if (r.market === "Total") {
+      r.ka = kTot.over; r.kb = kTot.under;
+      r.sa = volShare(kTot.over?.dollar, totPair);
+      r.sb = volShare(kTot.under?.dollar, totPair);
+      r.kw = "total";
+    }
   });
   const marketsHtml = rows.length ? `<div class="preview-card">
     <h3>Game markets · best book</h3>
@@ -3569,8 +3600,10 @@ function previewGameMarkets(sample) {
         let hotA = r.leanA === true;
         let hotB = r.leanA === false;
         if (r.leanA == null && r.oa?.price != null && r.ob?.price != null) {
-          hotA = Number(r.oa.price) >= Number(r.ob.price);
-          hotB = !hotA;
+          const pa = Number(r.oa.price);
+          const pb = Number(r.ob.price);
+          hotA = pa > pb;
+          hotB = pb > pa;
         }
         return `<div class="gm-col">
           <div class="gm-lab">${escapeHtml(r.market)}</div>
@@ -4762,7 +4795,7 @@ function renderPreview() {
       </div>
     </div>`;
   $("count").textContent = `${shown.length} games · ${rows.length} props`;
-  $("updated").textContent = `Updated ${fmtWhen(state.data?.updated)} · BE ${breakEven()}%`;
+  $("updated").textContent = `Updated ${fmtFreshness(state.data?.updated)} · BE ${breakEven()}%`;
 }
 
 function showSectionWraps() {
@@ -4861,7 +4894,7 @@ function arbQuote(row, book, line) {
     return -117;
   }
   if (book === "underdog" || book === "pick6" || book === "dabble" || book === "betr") {
-    const src = row.dfs?.[book];
+    const src = mergeBooks(row.dfs || {})[book] || row.dfs?.[book];
     const px = Number(src?.price);
     if (!src || !Number.isFinite(px) || Math.abs(px) < 100) return null;
     if (src.line != null && line != null && Math.abs(Number(src.line) - Number(line)) > 0.26) return null;
@@ -4934,7 +4967,7 @@ function arbPairs(rows) {
     if (!bestOver || !bestUnder || bestOver.book === bestUnder.book) return;
     const sum = bestOver.ip + bestUnder.ip;
     if (sum >= 99.5 || sum < 90) return;
-    const arb = +(100 - sum).toFixed(2);
+    const arb = +(((100 / sum) - 1) * 100).toFixed(2);
     const overStake = +(bestOver.ip / sum * 100).toFixed(1);
     const underStake = +(bestUnder.ip / sum * 100).toFixed(1);
     out.push({ ...g.sample, over: bestOver, under: bestUnder, arb, overStake, underStake });
@@ -5338,9 +5371,6 @@ function render(full) {
     const all = state.data?.props || [];
     fillWhen(all);
     if (state.data) {
-      $("updated").textContent = isPricedView()
-        ? `Updated ${fmtWhen(state.data.updated)} · fair vs price`
-        : `Updated ${fmtWhen(state.data.updated)} · BE ${breakEven()}%`;
       const sport = ($("sport")?.value || state.sport || "all").toLowerCase();
       const pool = sport === "all" ? all : all.filter((r) => String(r.sport || "").toLowerCase() === sport);
       fillGameAndTeam(pool);
@@ -5351,6 +5381,11 @@ function render(full) {
     indexKalshi();
     renderTicker();
     state.uiReady = true;
+  }
+  if (state.data) {
+    $("updated").textContent = isPricedView()
+      ? `Updated ${fmtFreshness(state.data.updated)} · fair vs price`
+      : `Updated ${fmtFreshness(state.data.updated)} · BE ${breakEven()}%`;
   }
   const sec = state.section;
   if (sec === "slip") { renderSlip(); return; }
@@ -5366,8 +5401,28 @@ function render(full) {
   if (!state.data) return;
   const all = state.liveProps || state.data.props || [];
 
+  const filterBasic = (list) => {
+    const game = $("game")?.value || "";
+    const team = $("team")?.value || "";
+    const stat = $("stat")?.value || "";
+    const side = $("side")?.value || "";
+    const q = ($("q")?.value || "").trim().toLowerCase();
+    return list.filter((r) => {
+      if (!matchesWhen(r.commence_time)) return false;
+      if (team && !rowHasTeam(r, team)) return false;
+      if (game && gameKeyOf(r) !== game && r.game !== game) return false;
+      if (stat && r.stat !== stat) return false;
+      if (state.view === "books") {
+        if (side === "ou" && r.side !== "Over" && r.side !== "Under") return false;
+        if (side && side !== "ou" && side !== "all" && r.side !== side) return false;
+      }
+      if (q && !`${r.player} ${r.stat} ${r.game} ${r.side}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  };
+
   if (state.view === "books") {
-    const hits = all.map((r) => ({ r, best: bestBookEdge(r) })).filter((x) => x.best && x.best.edge > 0.5);
+    const hits = filterBasic(all).map((r) => ({ r, best: bestBookEdge(r) })).filter((x) => x.best && x.best.edge > 0.5);
     hits.sort((a, b) => b.best.edge - a.best.edge);
     $("count").textContent = `${hits.length} books edges`;
     $("empty").style.display = hits.length ? "none" : "block";
@@ -5392,7 +5447,7 @@ function render(full) {
   if (state.view === "arb") {
     const wrap = $("arbStakeWrap");
     if (wrap) wrap.hidden = false;
-    const pairs = arbPairs(all);
+    const pairs = arbPairs(filterBasic(all));
     const stake = Number($("arbStake")?.value || 10);
     const deskName = { dfs: "DFS", exchange: "Exchange", cross: "DFS vs books", traditional: "Traditional" }[arbDesk()] || "Traditional";
     document.querySelectorAll("#arbDesk [data-arb]").forEach((b) => b.classList.toggle("on", b.dataset.arb === arbDesk()));
@@ -5659,12 +5714,15 @@ $("bookPicks").addEventListener("click", (e) => {
   } else {
     state.booksOn.add(key);
   }
+  renderBookPicks();
   renderHead();
   render();
 });
 
 $("booksReset").addEventListener("click", () => {
   state.booksOn = new Set(DEFAULT_ON);
+  renderBookPicks();
+  renderHead();
   render();
 });
 
@@ -6090,7 +6148,7 @@ function dvpFor(row) {
   const meta = intelPlayer(row.player);
   const pos = String(row.position || meta?.pos || "").toUpperCase();
   if (!pos || !["QB", "RB", "WR", "TE"].includes(pos)) return null;
-  const oppAb = upcomingOpp(row) || abbr(row.home ? row.away_team : row.home_team, row);
+  const oppAb = upcomingOpp(row);
   if (!oppAb) return null;
   const stat = String(row.stat || "");
   const statKey = /pass td/i.test(stat) ? "pass_td"
@@ -6277,12 +6335,14 @@ function nbaLogBlock(name, focus) {
     <td>${g.to ?? "—"}</td>
   </tr>`;
   };
+  const search = `<input type="search" class="log-q" placeholder="Search opponent or date…" style="margin:0 0 8px;width:220px;max-width:100%;padding:6px 10px;background:var(--panel);border:1px solid var(--line);border-radius:8px;color:var(--text);" />`;
   return `<div class="dfs-wrap">
     <div class="popup-h">2026-27 game log</div>
-    <div class="corr-why">${recs.length} game${recs.length === 1 ? "" : "s"} this season, newest on top. Prop is ${escapeHtml(stat || "this bet")} and matches the chart. 2P is twos made/attempted. OREB/DREB are now pulled from the log.</div>
+    <div class="corr-why">${recs.length} game${recs.length === 1 ? "" : "s"} this season, newest on top. Click any column header to sort. Prop is ${escapeHtml(stat || "this bet")} and matches the chart.</div>
+    ${search}
     <div class="log-scroll"><table class="popup-table popup-logs dfs-log">
       <thead><tr>
-        <th>Date</th><th>Opp</th><th>Min</th><th>Prop</th><th>Pts</th><th>OREB</th><th>DREB</th><th>Reb</th><th>Ast</th><th>PF</th><th>FGM</th><th>FGA</th><th>2P</th><th>3PM</th><th>3PA</th><th>FTM</th><th>FTA</th><th>Stl</th><th>Blk</th><th>TO</th>
+        <th data-sort="date">Date</th><th data-sort="opp">Opp</th><th data-sort="min">Min</th><th data-sort="prop">Prop</th><th data-sort="pts">Pts</th><th data-sort="oreb">OREB</th><th data-sort="dreb">DREB</th><th data-sort="reb">Reb</th><th data-sort="ast">Ast</th><th data-sort="pf">PF</th><th data-sort="fgm">FGM</th><th data-sort="fga">FGA</th><th>2P</th><th data-sort="fg3">3PM</th><th data-sort="fg3a">3PA</th><th data-sort="ftm">FTM</th><th data-sort="fta">FTA</th><th data-sort="stl">Stl</th><th data-sort="blk">Blk</th><th data-sort="to">TO</th>
       </tr></thead>
       <tbody>${recs.map(row).join("")}</tbody>
     </table></div>
@@ -6323,28 +6383,27 @@ function nbaFormNote(focus) {
 function nbaDvpFor(focus) {
   if (sportOf(focus) !== "NBA") return null;
   const roster = nbaRosterOf(focus.player);
+  const oppCode = upcomingOpp(focus);
+  const rosterOpp = roster?.opp ? (nbaTeam(roster.opp)?.abbr || String(roster.opp).toUpperCase()) : "";
+  const oppMatches = !oppCode || !rosterOpp || oppCode === rosterOpp;
   const rank = parseInt(String(roster?.dvpRank || "").replace(/[^\d]/g, ""), 10);
-  if (roster && Number.isFinite(rank) && rank > 0) {
+  if (roster && oppMatches && Number.isFinite(rank) && rank > 0) {
     return {
       from: "sheet",
-      opp: roster.opp || upcomingOpp(focus),
+      opp: oppCode || rosterOpp,
       pos: roster.pos || "",
       rank,
       proj: roster.dvpProj,
     };
   }
-  if (!state.nbaIntel) return null;
+  if (!state.nbaIntel || !oppCode) return null;
   const logs = nbaLogs(focus.player);
   const family = { PG: "G", SG: "G", G: "G", SF: "F", PF: "F", F: "F", C: "C" };
-  const pos = family[(logs[0]?.pos || nbaLineup(focus.home_team).concat(nbaLineup(focus.away_team)).find((p) => normName(p.name) === normName(focus.player))?.pos || "").toUpperCase()];
+  const pos = family[(logs[0]?.pos || roster?.pos || nbaLineup(focus.home_team).concat(nbaLineup(focus.away_team)).find((p) => normName(p.name) === normName(focus.player))?.pos || "").toUpperCase()];
   if (!pos) return null;
-  const mine = logs[0]?.team || roster?.team;
-  const home = nbaTeam(focus.home_team);
-  const away = nbaTeam(focus.away_team);
-  const opp = mine && home?.abbr === mine ? away : home;
-  const board = opp ? state.nbaIntel.dvp?.[opp.abbr]?.pos?.[pos] : null;
+  const board = state.nbaIntel.dvp?.[oppCode]?.pos?.[pos] || null;
   if (!board) return null;
-  return { opp: opp.abbr, pos, games: state.nbaIntel.dvp[opp.abbr].games, board };
+  return { opp: oppCode, pos, games: state.nbaIntel.dvp[oppCode].games, board };
 }
 
 function postedBookLine(row, book) {
@@ -6730,9 +6789,20 @@ function openPlayerPopup(player, eventId, market, side, line, book) {
         const asc = th.dataset.dir !== "asc";
         th.dataset.dir = asc ? "asc" : "desc";
         const rows = [...tbody.querySelectorAll("tr")];
+        const isDateCol = th.dataset.sort === "date";
         rows.sort((a, b) => {
           const av = a.children[col]?.textContent.trim() || "";
           const bv = b.children[col]?.textContent.trim() || "";
+          const aBlank = !av || av === "—";
+          const bBlank = !bv || bv === "—";
+          if (aBlank && bBlank) return 0;
+          if (aBlank) return 1;
+          if (bBlank) return -1;
+          if (isDateCol) {
+            const ad = nbaDateKey(av);
+            const bd = nbaDateKey(bv);
+            if (ad && bd) return asc ? ad - bd : bd - ad;
+          }
           const an = parseFloat(av.replace(/[^0-9.-]/g, ""));
           const bn = parseFloat(bv.replace(/[^0-9.-]/g, ""));
           if (Number.isFinite(an) && Number.isFinite(bn)) return asc ? an - bn : bn - an;
