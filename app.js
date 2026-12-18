@@ -1078,9 +1078,9 @@ function vsOppSplit(games, stat, line, side, opp) {
 function upcomingOpp(focus) {
   if (sportOf(focus) === "NBA") {
     const rawMine = nbaLogs(focus.player)[0]?.team || nbaRosterOf(focus.player)?.team || "";
-    const mine = nbaTeam(rawMine)?.abbr || rawMine.toUpperCase();
-    const home = nbaTeam(focus.home_team)?.abbr || "";
-    const away = nbaTeam(focus.away_team)?.abbr || "";
+    const mine = nbaStdTeamCode(rawMine);
+    const home = nbaTeamCodeOf(focus.home_team);
+    const away = nbaTeamCodeOf(focus.away_team);
     if (mine && home && mine === home) return away;
     if (mine && away && mine === away) return home;
   }
@@ -3966,6 +3966,156 @@ function nbaRosterOf(name) {
   return (state.nbaRoster || []).find((p) => normName(p.name) === key) || null;
 }
 
+
+// ESPN team codes (nba-intel.json, nba_game_log.csv) -> standard codes used by nba_stats.csv / projected_starters.csv
+const NBA_ESPN_CODE = { GS: "GSW", SA: "SAS", NO: "NOP", NY: "NYK", UTAH: "UTA", WSH: "WAS", PHO: "PHX", BRK: "BKN", CHO: "CHA" };
+
+function nbaStdTeamCode(code) {
+  const up = String(code || "").trim().toUpperCase();
+  if (!up) return "";
+  if (NBA_ESPN_CODE[up]) return NBA_ESPN_CODE[up];
+  if (Object.values(NBA_ABBR).includes(up)) return up;
+  const t = nbaTeam(up);
+  const ab = String(t?.abbr || "").toUpperCase();
+  return NBA_ESPN_CODE[ab] || ab || up;
+}
+
+function nbaTeamCodeOf(name) {
+  return nbaStdTeamCode(nbaTeam(name)?.abbr || name);
+}
+
+function nbaIntelDvpBoard(code) {
+  const dvp = state.nbaIntel?.dvp;
+  if (!dvp || !code) return null;
+  const std = nbaStdTeamCode(code);
+  if (dvp[std]) return dvp[std];
+  const key = Object.keys(dvp).find((k) => nbaStdTeamCode(k) === std);
+  return key ? dvp[key] : null;
+}
+
+function nbaIntelLineupFor(code) {
+  const lineups = state.nbaIntel?.lineups;
+  if (!lineups || !code) return [];
+  const std = nbaStdTeamCode(code);
+  if (lineups[std]) return lineups[std];
+  const key = Object.keys(lineups).find((k) => nbaStdTeamCode(k) === std);
+  return key ? lineups[key] : [];
+}
+
+function nbaTeamOnSlate(name) {
+  const code = nbaTeamCodeOf(name);
+  return !!code && (state.nbaRoster || []).some((p) => nbaStdTeamCode(p.team) === code);
+}
+
+function nbaIntelInjuryOf(name) {
+  const key = normName(name);
+  return (state.nbaIntel?.injuries || []).find((i) => normName(i.name) === key) || null;
+}
+
+function nbaIntelHeadshot(name) {
+  const key = normName(name);
+  const inj = nbaIntelInjuryOf(name);
+  if (inj?.headshot) return inj.headshot;
+  const lineups = state.nbaIntel?.lineups || {};
+  for (const list of Object.values(lineups)) {
+    const hit = (list || []).find((p) => normName(p.name) === key && p.headshot);
+    if (hit) return hit.headshot;
+  }
+  return "";
+}
+
+function nbaLogFp(g) {
+  if (g?.fp != null && Number.isFinite(Number(g.fp))) return Number(g.fp);
+  const n = (v) => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
+  const pts = n(g?.pts);
+  if (pts == null) return null;
+  const reb = n(g.reb) || 0, ast = n(g.ast) || 0, stl = n(g.stl) || 0, blk = n(g.blk) || 0;
+  let fp = pts + 1.25 * reb + 1.5 * ast + 2 * stl + 2 * blk - 0.5 * (n(g.to) || 0) + 0.5 * (n(g.fg3) || 0);
+  const dd = [pts, reb, ast, stl, blk].filter((v) => v >= 10).length;
+  if (dd >= 2) fp += 1.5;
+  if (dd >= 3) fp += 3;
+  return fp;
+}
+
+// Recent average minutes / DK fantasy points over the player's last `n` games this season.
+function nbaRecentGames(name) {
+  const key = normName(name);
+  const fromCsv = state.nbaLogMap ? (state.nbaLogMap[key] || []) : null;
+  if (fromCsv && fromCsv.length) return fromCsv;
+  const intel = (state.nbaIntel?.logs || {})[key] || [];
+  if (intel.length) return intel;
+  return fromCsv || nbaLogs(name);
+}
+
+function nbaRecentAvg(name, n = 10) {
+  const games = nbaRecentGames(name).filter((g) => g && (g.min == null || Number(g.min) > 0)).slice(0, n);
+  if (!games.length) return null;
+  const mean = (vals) => {
+    const v = vals.filter((x) => x != null && Number.isFinite(Number(x))).map(Number);
+    return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
+  };
+  return {
+    min: mean(games.map((g) => g.min)),
+    fp: mean(games.map((g) => nbaLogFp(g))),
+    games: games.length,
+    team: nbaStdTeamCode(games[0].team),
+    pos: games.find((g) => g.pos)?.pos || "",
+    lastDate: games[0].date || "",
+  };
+}
+
+function nbaLogDateKey(s) {
+  const raw = String(s || "");
+  if (/^\d{4}-\d{2}-\d{2}/.test(raw)) return Number(raw.slice(0, 10).replace(/-/g, ""));
+  return nbaDateKey(raw);
+}
+
+// Players on `code` from the game log: [{ name, key, games }] with games newest first.
+function nbaLoggedTeamPlayers(code) {
+  const std = nbaStdTeamCode(code);
+  const byPlayer = new Map();
+  const add = (key, name, g) => {
+    if (!byPlayer.has(key)) byPlayer.set(key, { name: name || "", games: [] });
+    const rec = byPlayer.get(key);
+    if (!rec.name && name) rec.name = name;
+    rec.games.push(g);
+  };
+  if (state.nbaLogMap && Object.keys(state.nbaLogMap).length) {
+    Object.entries(state.nbaLogMap).forEach(([key, games]) => (games || []).forEach((g) => add(key, g.name, g)));
+    // Players missing from this season's CSV log (e.g. returning from injury) fall back to ESPN intel logs.
+    Object.entries(state.nbaIntel?.logs || {}).forEach(([key, games]) => {
+      if ((state.nbaLogMap[key] || []).length) return;
+      (games || []).forEach((g) => add(key, "", g));
+    });
+  } else {
+    Object.entries(state.nbaIntel?.logs || {}).forEach(([key, games]) => (games || []).forEach((g) => add(key, "", g)));
+  }
+  const out = [];
+  byPlayer.forEach((rec, key) => {
+    const games = rec.games.slice().sort((a, b) => nbaLogDateKey(b.date) - nbaLogDateKey(a.date));
+    if (nbaStdTeamCode(games[0]?.team) !== std) return; // player's current team = team of most recent game
+    out.push({ key, name: rec.name, games });
+  });
+  return out;
+}
+
+function nbaIntelTeamInjuries(code) {
+  const std = nbaStdTeamCode(code);
+  return (state.nbaIntel?.injuries || []).filter((i) => nbaTeamCodeOf(i.team) === std);
+}
+
+function nbaIntelInjuryRow(i) {
+  return {
+    name: i.name,
+    team: nbaTeamCodeOf(i.team),
+    pos: i.pos || "",
+    headshot: i.headshot || "",
+    injury: nbaInjuryLabel(i.status),
+    comment: i.detail || i.injury || "",
+    intelInjury: true,
+  };
+}
+
 function nbaLineup(name) {
   const team = nbaTeam(name);
   const code = team?.abbr;
@@ -3975,7 +4125,7 @@ function nbaLineup(name) {
     if (five.length) {
       return five.map(s => {
         const r = nbaRosterOf(s.name) || {};
-        return { name: s.name, pos: s.pos || r.pos || "", headshot: r.headshot || "" };
+        return { name: s.name, pos: s.pos || r.pos || "", headshot: r.headshot || nbaIntelHeadshot(s.name) };
       });
     }
   }
@@ -4002,26 +4152,100 @@ function nbaLineup(name) {
     }
     if (five.length) return five;
   }
-  return team ? (state.nbaIntel?.lineups || {})[team.abbr] || [] : [];
+  return team ? nbaIntelLineupFor(team.abbr) : [];
 }
 
 function nbaTeamBoard(name) {
-  const code = nbaTeam(name)?.abbr;
-  if (!code || !state.nbaRoster?.length) return { starters: [], bench: [], out: [] };
-  const pool = state.nbaRoster.filter((p) => p.team === code);
+  const code = nbaTeamCodeOf(name);
+  const onSlate = nbaTeamOnSlate(name);
+  if (!code || (!onSlate && !state.nbaStarters?.length && !state.nbaIntel)) return { starters: [], bench: [], out: [], onSlate };
+  const pool = onSlate ? state.nbaRoster.filter((p) => nbaStdTeamCode(p.team) === code) : [];
   const sidelined = (p) => p.injury === "Out" || p.injury === "Doubtful";
   const five = nbaLineup(name);
   const used = new Set(five.map((p) => normName(p.name)));
-  const starters = five.map((p) => {
+  const intelInj = nbaIntelTeamInjuries(code);
+  const intelByName = new Map(intelInj.map((i) => [normName(i.name), i]));
+  // Injury from ESPN only when nba_stats.csv does not already list one for this player.
+  const withIntelInjury = (p) => {
+    const hit = intelByName.get(normName(p.name));
+    const next = { ...p };
+    if (!next.headshot) next.headshot = hit?.headshot || nbaIntelHeadshot(p.name);
+    if (!next.injury && hit) {
+      next.injury = nbaInjuryLabel(hit.status);
+      if (!next.comment) next.comment = hit.detail || hit.injury || "";
+    }
+    return next;
+  };
+  const fillRecent = (p) => {
+    const next = { ...p };
+    const hasMin = !!(next.projMin || next.min);
+    const hasFp = next.fp != null && Number(next.fp) > 0;
+    if (hasMin && hasFp) return next;
+    const avg = nbaRecentAvg(p.name);
+    if (!avg) return next;
+    if (!hasMin && avg.min != null) { next.min = avg.min; next.recentAvg = true; }
+    if (!hasFp && avg.fp != null) { next.fp = avg.fp; next.recentAvg = true; }
+    if (!next.pos && avg.pos) next.pos = avg.pos;
+    return next;
+  };
+  let starters = five.map((p) => {
     const r = nbaRosterOf(p.name) || {};
     return { ...r, name: p.name, pos: p.pos || r.pos || "", headshot: p.headshot || r.headshot || "" };
   });
-  const available = pool.filter((p) => !sidelined(p) && !used.has(normName(p.name)));
-  available.sort((a, b) => (b.fp || 0) - (a.fp || 0) || (b.projMin || b.min || 0) - (a.projMin || a.min || 0));
-  const withRole = available.filter((p) => (p.projMin || p.min || 0) >= 8 || (p.fp || 0) >= 8);
-  const bench = (withRole.length ? withRole : available).slice(0, 8);
-  const out = pool.filter(sidelined).sort((a, b) => (b.fp || 0) - (a.fp || 0) || String(a.name).localeCompare(String(b.name)));
-  return { starters, bench, out };
+  let bench;
+  let out;
+  if (onSlate) {
+    const available = pool.filter((p) => !sidelined(p) && !used.has(normName(p.name)));
+    available.sort((a, b) => (b.fp || 0) - (a.fp || 0) || (b.projMin || b.min || 0) - (a.projMin || a.min || 0));
+    const withRole = available.filter((p) => (p.projMin || p.min || 0) >= 8 || (p.fp || 0) >= 8);
+    bench = (withRole.length ? withRole : available).slice(0, 8);
+    out = pool.filter(sidelined).sort((a, b) => (b.fp || 0) - (a.fp || 0) || String(a.name).localeCompare(String(b.name)));
+    starters = starters.map(withIntelInjury);
+    bench = bench.map(withIntelInjury);
+  } else {
+    starters = starters.map((p) => fillRecent(withIntelInjury(p)));
+    const outIntel = intelInj.filter((i) => ["Out", "Doubtful"].includes(nbaInjuryLabel(i.status)));
+    const outNames = new Set(outIntel.map((i) => normName(i.name)));
+    const logged = nbaLoggedTeamPlayers(code);
+    // Team's recent games: a bench candidate must have played in one of the last 10.
+    const teamDates = [...new Set(logged.flatMap((p) => p.games.filter((g) => nbaStdTeamCode(g.team) === code).map((g) => nbaLogDateKey(g.date))))].sort((a, b) => b - a);
+    const cutoff = teamDates.length ? teamDates[Math.min(9, teamDates.length - 1)] : 0;
+    const cands = [];
+    logged.forEach((p) => {
+      if (!p.name || used.has(p.key) || outNames.has(p.key)) return;
+      if (nbaLogDateKey(p.games[0]?.date) < cutoff) return;
+      const avg = nbaRecentAvg(p.name);
+      if (!avg) return;
+      if (!((avg.min || 0) >= 8 || (avg.fp || 0) >= 8)) return;
+      const hit = intelByName.get(p.key);
+      cands.push({
+        name: p.name,
+        team: code,
+        pos: avg.pos || hit?.pos || "",
+        headshot: hit?.headshot || nbaIntelHeadshot(p.name),
+        min: avg.min,
+        fp: avg.fp,
+        recentAvg: true,
+        injury: hit ? nbaInjuryLabel(hit.status) : "",
+        comment: hit ? (hit.detail || hit.injury || "") : "",
+      });
+    });
+    cands.sort((a, b) => (b.fp || 0) - (a.fp || 0) || (b.min || 0) - (a.min || 0));
+    bench = cands.slice(0, 8);
+    out = outIntel.map((i) => fillRecent(nbaIntelInjuryRow(i)))
+      .sort((a, b) => (b.fp || 0) - (a.fp || 0) || String(a.name).localeCompare(String(b.name)));
+  }
+  if (onSlate) {
+    // Add ESPN Out/Doubtful players the slate sheet does not list at all.
+    const listed = new Set(pool.filter((p) => p.injury || p.comment).map((p) => normName(p.name)));
+    const extra = intelInj
+      .filter((i) => ["Out", "Doubtful"].includes(nbaInjuryLabel(i.status)) && !listed.has(normName(i.name)))
+      .filter((i) => !pool.some((p) => normName(p.name) === normName(i.name) && p.injury))
+      .map(nbaIntelInjuryRow);
+    if (extra.length) out = out.concat(extra);
+  }
+  const recent = !onSlate || [...starters, ...bench].some((p) => p.recentAvg);
+  return { starters, bench, out, onSlate, recent };
 }
 
 const NBA_LOG_CSV = "https://raw.githubusercontent.com/925Sports/nba-dfs-data/refs/heads/main/nba_game_log.csv";
@@ -4157,6 +4381,7 @@ function parseNbaLogCsv(text) {
     const fg3 = num(c[idx["3sPM"]]);
     const fg3a = num(c[idx["3PA"]]);
     const rec = {
+      name,
       date,
       team: c[idx.TEAM] || "",
       match,
@@ -4201,7 +4426,7 @@ function nbaPrimaryPos(pos) {
 function nbaInjuryLabel(s) {
   const u = String(s || "").trim().toUpperCase();
   if (!u) return "";
-  if (u === "Q" || u.startsWith("QUES")) return "Questionable";
+  if (u === "Q" || u === "GTD" || u.startsWith("QUES") || u.startsWith("GAME TIME")) return "Questionable";
   if (u === "O" || u === "OUT" || u === "OFS") return "Out";
   if (u === "D" || u.startsWith("DOUBT")) return "Doubtful";
   if (u === "P" || u.startsWith("PROB")) return "Probable";
@@ -4530,19 +4755,32 @@ function previewNba(sample) {
     </div>`;
   };
   const group = (title, rows, empty) => `<div class="lu-label">${title}</div>${rows.length ? rows.map(row).join("") : `<div class="muted">${empty}</div>`}`;
+  const canLineup = hasRoster || (state.nbaStarters || []).length > 0 || !!state.nbaIntel;
   const lineup = (side) => {
-    if (!hasRoster) return `<div class="muted">${state.nbaRosterLoading ? "Loading lineup…" : "No projected lineup yet."}</div>`;
+    if (!canLineup) return `<div class="muted">${state.nbaRosterLoading ? "Loading lineup…" : "No projected lineup yet."}</div>`;
     const board = nbaTeamBoard(side.name);
     if (!board.starters.length && !board.bench.length && !board.out.length) return `<div class="muted">No roster rows for this team.</div>`;
     return `${group("Starters", board.starters, "No projected five yet.")}
       ${group("Bench", board.bench, "No bench minutes yet.")}
       ${group("Out / Doubtful", board.out, "Nobody listed out or doubtful.")}`;
   };
+  const lineupNote = (side) => {
+    const board = canLineup ? nbaTeamBoard(side.name) : null;
+    if (board && !board.onSlate) {
+      const waiting = state.nbaLogLoading && !state.nbaLogMap ? " Loading game log…" : "";
+      return `Recent avg minutes &amp; FP over each player's last 10 games (slate projections not posted yet).${waiting} Out and doubtful are under the bench.`;
+    }
+    return "Minutes and FP are the slate projection. Out and doubtful are under the bench.";
+  };
   const dvpTable = (side) => {
     const five = nbaLineup(side.name);
     const oppName = side.name === sample.away_team ? sample.home_team : sample.away_team;
     const opp = nbaTeam(oppName)?.abbr || oppName || "opponent";
-    if (five.length && hasRoster) {
+    const hasSheetDvp = five.some((p) => {
+      const r = nbaRosterOf(p.name);
+      return !!(r && (String(r.dvpRank || "").trim() || r.dvpProj != null));
+    });
+    if (five.length && hasSheetDvp && nbaTeamOnSlate(side.name)) {
       const body = five.map((p) => {
         const r = nbaRosterOf(p.name);
         const proj = r?.dvpProj != null ? Number(r.dvpProj).toFixed(1) : "—";
@@ -4559,8 +4797,7 @@ function previewNba(sample) {
       </table>
       <div class="corr-why">What ${escapeHtml(opp)} allows to that spot. Rank 1 allows the most. Green is 1–10. Red is 21–30.</div>`;
     }
-    const code = side.team?.abbr;
-    const board = code ? state.nbaIntel?.dvp?.[code] : null;
+    const board = nbaIntelDvpBoard(opp);
     if (!board) return `<div class="muted">${state.nbaRosterLoading ? "Loading DVP…" : "No DVP yet."}</div>`;
     const rows = ["G", "F", "C"].map((pos) => {
       const slot = board.pos?.[pos] || {};
@@ -4573,7 +4810,7 @@ function previewNba(sample) {
     <div class="corr-why">${board.games || 0} games. Rank 1 allows the most.</div>`;
   };
   return `<div class="preview-grid">
-    ${sides.map((side) => `<div class="preview-card"><h3>Projected lineup · ${escapeHtml(side.team?.abbr || side.name || "")}</h3>${lineup(side)}<div class="corr-why">Minutes and FP are the slate projection. Out and doubtful are under the bench.</div></div>`).join("")}
+    ${sides.map((side) => `<div class="preview-card"><h3>Projected lineup · ${escapeHtml(side.team?.abbr || side.name || "")}</h3>${lineup(side)}<div class="corr-why">${lineupNote(side)}</div></div>`).join("")}
   </div>
   <div class="preview-grid">
     ${sides.map((side) => {
@@ -6482,11 +6719,14 @@ function nbaDvpFor(focus) {
   if (!state.nbaIntel || !oppCode) return null;
   const logs = nbaLogs(focus.player);
   const family = { PG: "G", SG: "G", G: "G", SF: "F", PF: "F", F: "F", C: "C" };
-  const pos = family[(logs[0]?.pos || roster?.pos || nbaLineup(focus.home_team).concat(nbaLineup(focus.away_team)).find((p) => normName(p.name) === normName(focus.player))?.pos || "").toUpperCase()];
+  const intelLogs = (state.nbaIntel?.logs || {})[normName(focus.player)] || [];
+  const intelPos = intelLogs.find((g) => g.pos)?.pos || nbaIntelInjuryOf(focus.player)?.pos || "";
+  const pos = family[(logs[0]?.pos || roster?.pos || nbaLineup(focus.home_team).concat(nbaLineup(focus.away_team)).find((p) => normName(p.name) === normName(focus.player))?.pos || intelPos || "").toUpperCase()];
   if (!pos) return null;
-  const board = state.nbaIntel.dvp?.[oppCode]?.pos?.[pos] || null;
+  const dvpBoard = nbaIntelDvpBoard(oppCode);
+  const board = dvpBoard?.pos?.[pos] || null;
   if (!board) return null;
-  return { opp: oppCode, pos, games: state.nbaIntel.dvp[oppCode].games, board };
+  return { opp: oppCode, pos, games: dvpBoard.games, board };
 }
 
 function postedBookLine(row, book) {
