@@ -255,7 +255,7 @@
     if (popupOpenedByTour && !s.popupOpen) closePopupIfOpen();
     if (s.popupOpen && s.popTab) { const t = q('#popupCard [data-pop-tab="' + s.popTab + '"]'); if (t) t.click(); }
     popupOpenedByTour = false;
-    if (s.layout) { const lb = q('.layout-btn[data-layout="' + s.layout + '"]'); if (lb && !lb.classList.contains("on")) lb.click(); }
+    if (s.layout && !isMobile()) { const lb = q('.layout-btn[data-layout="' + s.layout + '"]'); if (lb && !lb.classList.contains("on")) lb.click(); }
     if (s.section && s.section !== "props") {
       openSection(s.section);
     } else {

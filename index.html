@@ -8,7 +8,7 @@
   <link rel="icon" type="image/png" href="./favicon-32.png" sizes="32x32" />
   <link rel="icon" type="image/png" href="./favicon-16.png" sizes="16x16" />
   <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
-  <link rel="stylesheet" href="./styles.css?v=1219fix" />
+  <link rel="stylesheet" href="./styles.css?v=1219swipe" />
 </head>
 <body>
   <div id="loader" class="loader">
@@ -169,7 +169,22 @@
       <div class="empty" id="empty" style="display:none">No rows match these filters.</div>
       <button type="button" id="showMore" class="book-pick" style="display:none;margin:12px auto">Show more</button>
     </div>
+    <div class="mobile-card-bar" id="mobileCardBar" hidden>
+      <div class="mcard-mode" role="tablist" aria-label="Card view mode">
+        <button type="button" class="mcard-mode-btn on" data-mcard-mode="swipe" role="tab" aria-selected="true">Swipe</button>
+        <button type="button" class="mcard-mode-btn" data-mcard-mode="list" role="tab" aria-selected="false">List</button>
+      </div>
+      <div class="mcard-pos" id="mobileCardPos"></div>
+    </div>
     <div class="card-grid" id="cardGrid" hidden></div>
+    <div class="mcard-nav" id="mobileCardNav" hidden>
+      <button type="button" class="mcard-nav-btn" id="mcardPrev" aria-label="Previous best bet">← Prev</button>
+      <div class="mcard-nav-mid">
+        <span class="mcard-counter" id="mcardCounter">1 / 1</span>
+        <span class="mcard-hint">Swipe left for next · right to go back</span>
+      </div>
+      <button type="button" class="mcard-nav-btn" id="mcardNext" aria-label="Next best bet">Next →</button>
+    </div>
 
     <div id="slipPanel" class="slip-panel" hidden>
       <div class="slip-head">
@@ -567,7 +582,7 @@
     <div class="popup-card" id="popupCard"></div>
   </div>
   <div id="flagTip" class="flag-tip" hidden></div>
-  <script src="./app.js?v=1219fix"></script>
+  <script src="./app.js?v=1219swipe"></script>
   <div id="tourRoot" hidden aria-hidden="true">
     <div class="tour-blocker cut" id="tourBlocker"></div>
     <div id="tourSpot" hidden></div>
@@ -586,6 +601,6 @@
       </div>
     </div>
   </div>
-  <script src="./howto.js?v=1219fix"></script>
+  <script src="./howto.js?v=1219swipe"></script>
 </body>
 </html>

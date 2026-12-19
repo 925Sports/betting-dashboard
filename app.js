@@ -126,6 +126,9 @@ const state = {
   volFilter: "game",
   popupChartAll: false,
   layout: localStorage.getItem("ev_layout") || "table",
+  mobileCardMode: localStorage.getItem("ev_mobile_card_mode") === "list" ? "list" : "swipe",
+  mobileCardIdx: 0,
+  mobileBoardSig: "",
   popupKey: "",
   hotN: 5,
   arbDesk: "traditional",
@@ -5452,13 +5455,25 @@ function showSectionWraps() {
   const arbDeskEl = $("arbDesk");
   if (arbWrap) arbWrap.hidden = state.view !== "arb" || state.section !== "props";
   if (arbDeskEl) arbDeskEl.hidden = state.view !== "arb" || state.section !== "props";
-  if (propsWrap) propsWrap.style.display = state.section === "props" && state.layout !== "cards" ? "block" : "none";
+  const effLayout = effectiveLayout();
+  if (propsWrap) propsWrap.style.display = state.section === "props" && effLayout !== "cards" ? "block" : "none";
   const cards = $("cardGrid");
   if (cards) {
-    const on = state.section === "props" && state.layout === "cards";
+    const on = state.section === "props" && effLayout === "cards";
     cards.hidden = !on;
-    cards.style.display = on ? "grid" : "none";
-    if (!on) cards.innerHTML = "";
+    if (!on) {
+      cards.style.display = "none";
+      cards.classList.remove("swipe-mode", "has-next");
+      cards.innerHTML = "";
+    } else {
+      cards.style.display = isMobileViewport() && state.mobileCardMode === "swipe" ? "block" : "grid";
+    }
+  }
+  if (state.section !== "props" || effLayout !== "cards") {
+    const bar = $("mobileCardBar");
+    const nav = $("mobileCardNav");
+    if (bar) bar.hidden = true;
+    if (nav) nav.hidden = true;
   }
   const slip = $("slipPanel");
   if (slip) slip.hidden = state.section !== "slip";
@@ -6085,7 +6100,7 @@ function render(full) {
         <td><span class="pct good">+${best.edge}</span><div class="line-note">${sportsbookCount(r)} books</div></td>
       </tr>`;
     }).join("");
-    if (state.layout === "cards") {
+    if (effectiveLayout() === "cards") {
       const grid = $("cardGrid");
       if (grid) {
         grid.innerHTML = hits.length
@@ -6112,6 +6127,7 @@ function render(full) {
               </article>`;
             }).join("")
           : '<div class="empty">No book is beating the market right now.</div>';
+        syncMobileCardDeck();
       }
     }
     return;
@@ -6149,7 +6165,7 @@ function render(full) {
         <td><span class="pct good">$${profit}</span></td>
       </tr>`;
     }).join("");
-    if (state.layout === "cards") {
+    if (effectiveLayout() === "cards") {
       const grid = $("cardGrid");
       if (grid) {
         grid.innerHTML = pairs.length
@@ -6184,6 +6200,7 @@ function render(full) {
               </article>`;
             }).join("")
           : `<div class="empty">${escapeHtml($("empty").textContent)}</div>`;
+        syncMobileCardDeck();
       }
     }
     return;
@@ -6239,6 +6256,48 @@ function render(full) {
         <td><span class="${m.better && m.better !== "tie" ? "pct good" : "muted"}">${betterTxt}</span></td>
       </tr>`;
     }).join("");
+    if (effectiveLayout() === "cards") {
+      const grid = $("cardGrid");
+      if (grid) {
+        const edgeTxt = (n) => n == null ? "—" : (n > 0 ? "+" : "") + n.toFixed(1);
+        grid.innerHTML = hits.length
+          ? hits.slice(0, 80).map((m) => {
+              const om = BOOK_BY_KEY[m.low.book];
+              const um = BOOK_BY_KEY[m.high.book];
+              const openWhich = m.better === "under" ? "under" : "over";
+              const openOffer = openWhich === "over" ? m.low : m.high;
+              const openSide = openWhich === "over" ? "Over" : "Under";
+              const openRows = (openOffer.rows || []).filter((r) => r.side === openSide || r.side === (openSide === "Over" ? "Yes" : "No"));
+              const openRow = (openRows.length ? openRows : (openOffer.rows || []))[0] || m.sample;
+              const betterEdge = m.better === "over" ? m.overEdge : m.better === "under" ? m.underEdge : null;
+              return `<article class="pcard ${betterEdge != null && betterEdge >= 0 ? "up" : ""}">
+                <div class="pcard-top">
+                  ${headshotTag(m.sample.headshot)}
+                  <div class="pcard-id">
+                    <div class="pcard-name"><button type="button" class="player-btn" data-player="${escapeHtml(m.sample.player)}" data-eid="${escapeHtml(openRow.event_id || m.sample.event_id || "")}" data-market="${escapeHtml(m.sample.stat || openRow.stat || openRow.market || "")}" data-side="${escapeHtml(openSide)}" data-line="${openOffer.line ?? ""}" data-book="${escapeHtml(openOffer.book || "")}">${escapeHtml(m.sample.player)}</button>${posTag(m.sample)}</div>
+                    <div class="pcard-sub"><span class="sport-tag ${escapeHtml(String(m.sample.sport || "").toLowerCase())}">${escapeHtml(m.sample.sport || "")}</span>${escapeHtml(matchup(m.sample))}</div>
+                  </div>
+                </div>
+                <button type="button" class="pcard-hero" data-player="${escapeHtml(m.sample.player)}" data-eid="${escapeHtml(openRow.event_id || m.sample.event_id || "")}" data-market="${escapeHtml(m.sample.stat || openRow.stat || openRow.market || "")}" data-side="${escapeHtml(openSide)}" data-line="${openOffer.line ?? ""}" data-book="${escapeHtml(openOffer.book || "")}">
+                  <div class="pcard-play"><div><div class="pcard-num">${m.gap} gap</div><div class="pcard-stat">${escapeHtml(m.sample.stat || "")} · ${m.low.line} to ${m.high.line}</div></div></div>
+                  <div class="pcard-score"><b class="${betterEdge != null && betterEdge >= 0 ? "pct good" : ""}">${edgeTxt(betterEdge)}</b><span>${m.better === "over" ? "Over edge" : m.better === "under" ? "Under edge" : "Middle"}</span></div>
+                </button>
+                <div class="pcard-legs">
+                  <div class="pcard-leg">
+                    <span class="pcard-leg-l">${sideTag("Over")} ${om ? bookMark(om, "sm") + " " + escapeHtml(om.name) : escapeHtml(m.low.book)}</span>
+                    <span class="pcard-leg-r"><b>${m.low.line}</b><span>${edgeTxt(m.overEdge)}</span></span>
+                  </div>
+                  <div class="pcard-leg">
+                    <span class="pcard-leg-l">${sideTag("Under")} ${um ? bookMark(um, "sm") + " " + escapeHtml(um.name) : escapeHtml(m.high.book)}</span>
+                    <span class="pcard-leg-r"><b>${m.high.line}</b><span>${edgeTxt(m.underEdge)}</span></span>
+                  </div>
+                </div>
+              </article>`;
+            }).join("")
+          : `<div class="empty">${escapeHtml($("empty").textContent)}</div>`;
+        syncMobileCardDeck();
+      }
+    }
     return;
   }
 
@@ -6249,7 +6308,7 @@ function render(full) {
   $("count").textContent = (rows.length > cap ? `${cap} of ${rows.length.toLocaleString()} shown` : `${rows.length.toLocaleString()} shown`) + soccerNote;
   const moreBtn = $("showMore");
   if (moreBtn) {
-    if (rows.length > cap && state.layout !== "cards") {
+    if (rows.length > cap && effectiveLayout() !== "cards") {
       moreBtn.style.display = "block";
       moreBtn.textContent = `Show more (${cap} of ${rows.length.toLocaleString()})`;
     } else {
@@ -6276,16 +6335,20 @@ function render(full) {
               ? "No Kalshi contract matched to a traditional book line."
               : "No rows match these filters.";
     $("empty").textContent = emptyMsg;
-    if (state.layout === "cards" && $("cardGrid")) {
+    if (effectiveLayout() === "cards" && $("cardGrid")) {
       $("cardGrid").innerHTML = `<div class="empty">${escapeHtml(emptyMsg)}</div>`;
+      syncMobileCardDeck();
     }
     return;
   }
   $("empty").style.display = "none";
-  setLayout(state.layout);
-  if (state.layout === "cards") {
+  showSectionWraps();
+  if (effectiveLayout() === "cards") {
     const grid = $("cardGrid");
-    if (grid) grid.innerHTML = playerCards(view);
+    if (grid) {
+      grid.innerHTML = playerCards(view);
+      syncMobileCardDeck();
+    }
     return;
   }
   const cols = visibleBooks();
@@ -6311,11 +6374,140 @@ function render(full) {
   }).join("");
 }
 
+function isMobileViewport() {
+  return window.innerWidth <= 800;
+}
+
+function effectiveLayout() {
+  return isMobileViewport() ? "cards" : state.layout;
+}
+
 function setLayout(mode) {
   state.layout = mode === "cards" ? "cards" : "table";
   localStorage.setItem("ev_layout", state.layout);
   document.querySelectorAll(".layout-btn").forEach((b) => b.classList.toggle("on", b.dataset.layout === state.layout));
   showSectionWraps();
+}
+
+function currentBoardSignature() {
+  return [
+    state.view,
+    state.sport,
+    $("team")?.value || "",
+    $("game")?.value || "",
+    $("stat")?.value || "",
+    $("side")?.value || "",
+    $("tier")?.value || "",
+    $("picks")?.value || "",
+    $("when")?.value || "",
+    $("minPct")?.value || "",
+    ($("q")?.value || "").trim().toLowerCase(),
+    state.arbDesk || "",
+  ].join("|");
+}
+
+function syncMobileCardDeck(animDir) {
+  const grid = $("cardGrid");
+  const bar = $("mobileCardBar");
+  const nav = $("mobileCardNav");
+  if (!grid) return;
+
+  const mobile = isMobileViewport() && state.section === "props" && effectiveLayout() === "cards";
+  const cards = [...grid.querySelectorAll(":scope > .pcard")];
+  const total = cards.length;
+
+  const sig = currentBoardSignature();
+  if (sig !== state.mobileBoardSig) {
+    state.mobileBoardSig = sig;
+    state.mobileCardIdx = 0;
+  }
+  if (state.mobileCardIdx >= total) state.mobileCardIdx = Math.max(0, total - 1);
+  if (state.mobileCardIdx < 0) state.mobileCardIdx = 0;
+
+  if (!mobile || total === 0) {
+    grid.classList.remove("swipe-mode", "has-next");
+    cards.forEach((c) => {
+      c.classList.remove("swipe-hidden", "swipe-active", "swipe-in-next", "swipe-in-prev");
+      c.style.transform = "";
+      c.style.opacity = "";
+      c.style.transition = "";
+    });
+    if (bar) bar.hidden = true;
+    if (nav) nav.hidden = true;
+    if (state.section === "props" && effectiveLayout() === "cards") grid.style.display = "grid";
+    return;
+  }
+
+  const swipe = state.mobileCardMode === "swipe";
+  if (bar) bar.hidden = false;
+  document.querySelectorAll(".mcard-mode-btn").forEach((b) => {
+    const on = b.dataset.mcardMode === state.mobileCardMode;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-selected", on ? "true" : "false");
+  });
+
+  const pos = $("mobileCardPos");
+  if (pos) {
+    pos.innerHTML = swipe
+      ? `<b>#${state.mobileCardIdx + 1}</b> of ${total}`
+      : `<b>${total}</b> card${total === 1 ? "" : "s"}`;
+  }
+
+  if (!swipe) {
+    grid.classList.remove("swipe-mode", "has-next");
+    grid.style.display = "grid";
+    cards.forEach((c) => {
+      c.classList.remove("swipe-hidden", "swipe-active", "swipe-in-next", "swipe-in-prev");
+      c.style.transform = "";
+      c.style.opacity = "";
+      c.style.transition = "";
+    });
+    if (nav) nav.hidden = true;
+    return;
+  }
+
+  grid.classList.add("swipe-mode");
+  grid.classList.toggle("has-next", state.mobileCardIdx < total - 1);
+  grid.style.display = "block";
+
+  cards.forEach((c, i) => {
+    const active = i === state.mobileCardIdx;
+    c.classList.toggle("swipe-active", active);
+    c.classList.toggle("swipe-hidden", !active);
+    c.classList.remove("swipe-in-next", "swipe-in-prev");
+    c.style.transform = "";
+    c.style.opacity = "";
+    c.style.transition = "";
+    if (active && animDir) {
+      void c.offsetWidth;
+      c.classList.add(animDir > 0 ? "swipe-in-next" : "swipe-in-prev");
+    }
+  });
+
+  if (nav) nav.hidden = false;
+  const counter = $("mcardCounter");
+  if (counter) counter.textContent = `${state.mobileCardIdx + 1} / ${total}`;
+  const prevBtn = $("mcardPrev");
+  const nextBtn = $("mcardNext");
+  if (prevBtn) prevBtn.disabled = state.mobileCardIdx <= 0;
+  if (nextBtn) nextBtn.disabled = state.mobileCardIdx >= total - 1;
+}
+
+function setMobileCardMode(mode) {
+  state.mobileCardMode = mode === "list" ? "list" : "swipe";
+  localStorage.setItem("ev_mobile_card_mode", state.mobileCardMode);
+  syncMobileCardDeck();
+}
+
+function stepMobileCard(delta) {
+  const grid = $("cardGrid");
+  if (!grid) return;
+  const total = grid.querySelectorAll(":scope > .pcard").length;
+  if (!total) return;
+  const next = Math.max(0, Math.min(total - 1, state.mobileCardIdx + delta));
+  if (next === state.mobileCardIdx) return;
+  state.mobileCardIdx = next;
+  syncMobileCardDeck(delta > 0 ? 1 : -1);
 }
 
 function playerCards(rows) {
@@ -6367,10 +6559,7 @@ function playerCards(rows) {
   }).join("");
 }
 
-if (window.innerWidth <= 800 && !localStorage.getItem("ev_layout")) {
-  state.layout = "cards";
-  document.querySelectorAll(".layout-btn").forEach((b) => b.classList.toggle("on", b.dataset.layout === "cards"));
-}
+document.querySelectorAll(".layout-btn").forEach((b) => b.classList.toggle("on", b.dataset.layout === effectiveLayout()));
 document.querySelectorAll(".layout-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
     const mode = btn.dataset.layout === "cards" ? "cards" : "table";
@@ -6402,7 +6591,95 @@ function handleBoardActionClick(e) {
   }
   return false;
 }
+let mobileJustSwiped = false;
+(function initMobileCardSwipe() {
+  const grid = $("cardGrid");
+  if (!grid) return;
+  let startX = 0, startY = 0, startTime = 0, dx = 0, locked = null, activeCard = null;
+
+  grid.addEventListener("touchstart", (e) => {
+    if (!isMobileViewport() || state.mobileCardMode !== "swipe" || state.section !== "props") return;
+    if (e.touches.length !== 1) return;
+    activeCard = grid.querySelector(":scope > .pcard.swipe-active");
+    if (!activeCard) return;
+    startX = e.touches[0].clientX;
+    startY = e.touches[0].clientY;
+    startTime = Date.now();
+    dx = 0;
+    locked = null;
+  }, { passive: true });
+
+  grid.addEventListener("touchmove", (e) => {
+    if (!activeCard || e.touches.length !== 1) return;
+    const rawDx = e.touches[0].clientX - startX;
+    const rawDy = e.touches[0].clientY - startY;
+    if (!locked) {
+      if (Math.abs(rawDx) > 10 && Math.abs(rawDx) > Math.abs(rawDy)) {
+        locked = "x";
+      } else if (Math.abs(rawDy) > 10 && Math.abs(rawDy) >= Math.abs(rawDx)) {
+        locked = "y";
+        activeCard = null;
+        return;
+      } else {
+        return;
+      }
+    }
+    if (locked === "x") {
+      e.preventDefault();
+      const total = grid.querySelectorAll(":scope > .pcard").length;
+      const atStart = state.mobileCardIdx <= 0 && rawDx > 0;
+      const atEnd = state.mobileCardIdx >= total - 1 && rawDx < 0;
+      dx = (atStart || atEnd) ? rawDx * 0.28 : rawDx;
+      activeCard.style.transition = "none";
+      activeCard.style.transform = `translateX(${dx}px) rotate(${(dx / 380) * 2.2}deg)`;
+      activeCard.style.opacity = String(Math.max(0.72, 1 - Math.abs(dx) / 550));
+    }
+  }, { passive: false });
+
+  const finishSwipe = () => {
+    if (!activeCard) return;
+    const card = activeCard;
+    activeCard = null;
+    if (locked !== "x") {
+      locked = null;
+      return;
+    }
+    locked = null;
+    mobileJustSwiped = true;
+    setTimeout(() => { mobileJustSwiped = false; }, 260);
+
+    const total = grid.querySelectorAll(":scope > .pcard").length;
+    const dt = Date.now() - startTime;
+    const threshold = dt < 220 ? 30 : 50;
+    if (dx < -threshold && state.mobileCardIdx < total - 1) {
+      stepMobileCard(1);
+    } else if (dx > threshold && state.mobileCardIdx > 0) {
+      stepMobileCard(-1);
+    } else {
+      card.style.transition = "transform 0.22s ease, opacity 0.22s ease";
+      card.style.transform = "translateX(0)";
+      card.style.opacity = "1";
+      setTimeout(() => {
+        card.style.transition = "";
+        card.style.transform = "";
+        card.style.opacity = "";
+      }, 230);
+    }
+    dx = 0;
+  };
+
+  grid.addEventListener("touchend", finishSwipe, { passive: true });
+  grid.addEventListener("touchcancel", finishSwipe, { passive: true });
+})();
+
+document.querySelectorAll(".mcard-mode-btn").forEach((btn) => {
+  btn.addEventListener("click", () => setMobileCardMode(btn.dataset.mcardMode));
+});
+$("mcardPrev")?.addEventListener("click", () => stepMobileCard(-1));
+$("mcardNext")?.addEventListener("click", () => stepMobileCard(1));
+
 $("cardGrid")?.addEventListener("click", (e) => {
+  if (mobileJustSwiped) return;
   if (handleBoardActionClick(e)) return;
   const line = e.target.closest(".pline, .player-btn, .pcard-hero");
   if (!line?.dataset.player) return;
@@ -7706,8 +7983,16 @@ function fitAlsoRow() {
   const overflow = track.scrollWidth > track.clientWidth + 4 || track.scrollHeight > track.clientHeight + 4;
   more.hidden = !overflow;
 }
+let lastMobileVp = isMobileViewport();
 window.addEventListener("resize", () => {
   if (!$("popup")?.hidden) fitAlsoRow();
+  const nowMobile = isMobileViewport();
+  if (nowMobile !== lastMobileVp) {
+    lastMobileVp = nowMobile;
+    document.querySelectorAll(".layout-btn").forEach((b) => b.classList.toggle("on", b.dataset.layout === effectiveLayout()));
+    showSectionWraps();
+    if (state.section === "props") render();
+  }
 });
 
 document.addEventListener("click", (e) => {
