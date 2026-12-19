@@ -3307,7 +3307,7 @@ function setTab(view) {
 
 function syncTabs() {
   const group = groupOf(state.view);
-  const sectionOn = ["preview", "slip", "bets", "volume"].includes(state.section);
+  const sectionOn = ["preview", "slip", "bets", "volume", "howto"].includes(state.section);
   document.querySelectorAll(".mgroup").forEach((b) => b.classList.toggle("on", !sectionOn && b.dataset.group === group));
   document.querySelectorAll(".tab[data-view]").forEach((b) => {
     const g = b.dataset.group;

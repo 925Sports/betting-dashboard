@@ -8,7 +8,7 @@
   <link rel="icon" type="image/png" href="./favicon-32.png" sizes="32x32" />
   <link rel="icon" type="image/png" href="./favicon-16.png" sizes="16x16" />
   <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
-  <link rel="stylesheet" href="./styles.css?v=1110z" />
+  <link rel="stylesheet" href="./styles.css?v=1218hu" />
 </head>
 <body>
   <div id="loader" class="loader">
@@ -41,6 +41,7 @@
         <button class="tab" data-section="slip" type="button">Bet Slips</button>
         <button class="tab" data-section="bets" type="button">My Bets</button>
         <button class="tab" data-section="volume" type="button">Volume</button>
+        <button class="tab" data-section="howto" type="button">How to Use</button>
       </nav>
       <div class="meta-wrap"><div class="meta" id="updated">Loading…</div><button type="button" class="refresh-btn" id="refreshBtn" title="Reload latest data">Refresh</button></div>
     </div>
@@ -87,6 +88,7 @@
         <option value="injuries">NFL injuries</option>
         <option value="logs">NFL player logs</option>
         <option value="stacks">NFL stacks</option>
+        <option value="howto">How to Use</option>
       </select>
       <select id="team"></select>
       <div class="pick-combo" id="gameCombo">
@@ -337,11 +339,250 @@
       </table>
       <div class="empty" id="gamesEmpty" style="display:none">No game lines yet.</div>
     </div>
+    <div class="intel-wrap hu-wrap" id="howtoWrap" style="display:none">
+      <section class="hu-hero">
+        <span class="hu-eyebrow">925 Sports · Member guide</span>
+        <h2>+EV Optimizer · How to Use This Tool</h2>
+        <p>A walkthrough of every market group, tab, view, signal, and the player popup, so you can go from the board to a slip or a saved bet with confidence. Works for NFL, NBA, and every other sport on the board.</p>
+        <div class="hu-tour-row">
+          <button type="button" class="hu-tour-btn" id="huTourStart" data-tour-start><svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M8 5.2v13.6a1 1 0 0 0 1.53.85l10.6-6.8a1 1 0 0 0 0-1.7L9.53 4.35A1 1 0 0 0 8 5.2z"/></svg> Start Interactive Tour</button>
+          <span class="hu-tour-hint">A 10-step guided spotlight that walks you through the live dashboard.</span>
+        </div>
+        <div class="hu-steps">
+          <div class="hu-step">
+            <span class="hu-num">1</span>
+            <h3>Pick your market and sport</h3>
+            <p>Choose <b>DFS</b>, <b>Exchanges</b>, or <b>Traditional</b> at the top, then narrow with the <b>Sport</b> filter (NFL, NBA, and more), team, game, stat, side, and date.</p>
+            <div class="hu-jumps"><button type="button" class="hu-jump" data-hu-jump="view:pp">Open PrizePicks →</button></div>
+          </div>
+          <div class="hu-step">
+            <span class="hu-num">2</span>
+            <h3>Read % to Hit and Edge</h3>
+            <p>Sort by <b>% to Hit</b> or <b>Edge</b>. Green means the play clears the break-even of the pick size you selected (for example <b>PP 5-Pick (BE 54.9%)</b>). Click any player name to open the player popup.</p>
+            <div class="hu-jumps"><button type="button" class="hu-jump" data-hu-jump="view:ev">Open +EV →</button></div>
+          </div>
+          <div class="hu-step">
+            <span class="hu-num">3</span>
+            <h3>Check the player, then save</h3>
+            <p>In the popup, review the <b>Bet</b>, <b>Chart</b>, and <b>Game log</b> tabs. Use <b>+ slip</b> to build a PrizePicks slip and <b>+ bet</b> to save a play to <b>My Bets</b>.</p>
+            <div class="hu-jumps"><button type="button" class="hu-jump" data-hu-jump="section:slip">Open Bet Slips →</button><button type="button" class="hu-jump" data-hu-jump="section:bets">Open My Bets →</button></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="hu-sec">
+        <div class="hu-sec-head"><h3>Playbooks</h3><span>Pick how you bet for a short checklist.</span></div>
+        <div class="hu-seg" role="tablist" aria-label="Playbook">
+          <button type="button" role="tab" class="on" data-hu-play="dfs" aria-selected="true">DFS pick'em slips</button>
+          <button type="button" role="tab" data-hu-play="exchange" aria-selected="false">Exchanges</button>
+          <button type="button" role="tab" data-hu-play="books" aria-selected="false">Traditional books &amp; arbs</button>
+        </div>
+        <div class="hu-play" id="huPlay" role="tabpanel"></div>
+      </section>
+
+      <section class="hu-sec">
+        <div class="hu-sec-head"><h3>Market groups and views</h3><span>The switch at the top changes which view tabs you see.</span></div>
+        <div class="hu-grid">
+          <div class="hu-card" style="--hu-accent:#3d7bff">
+            <h4><span class="hu-ico">🎯</span>DFS</h4>
+            <ul>
+              <li><b>PrizePicks</b> · PrizePicks lines with the Tier badge (Standard, Demon, Goblin, Alternate). Use the tier filter to show PP Standard, All PP lines, Demons, Goblins, or Alternates.</li>
+              <li><b>Underdog</b> and <b>Pick6</b> · that app's lines. The pick-size selector switches to UD or P6 break-evens.</li>
+              <li><b>Dabble</b> and <b>Betr</b> · priced books. Edge is the traditional-book fair at this line minus this book's price.</li>
+              <li><b>+EV</b> · props ranked by edge across the DFS books.</li>
+              <li><b>All props</b> · every prop line on the board.</li>
+              <li><b>Middles</b> · Over on the lower line and Under on the higher line across books. Standard lines only.</li>
+            </ul>
+            <div class="hu-links"><button type="button" class="hu-jump" data-hu-jump="view:pp">PrizePicks →</button><button type="button" class="hu-jump" data-hu-jump="view:ud">Underdog →</button><button type="button" class="hu-jump" data-hu-jump="view:middles">Middles →</button></div>
+          </div>
+          <div class="hu-card" style="--hu-accent:#9b7dff">
+            <h4><span class="hu-ico">🔁</span>Exchanges</h4>
+            <ul>
+              <li><b>ProphetX</b>, <b>Novig</b>, <b>Kalshi</b>, and <b>Polymarket</b>.</li>
+              <li>Edge is the traditional-book fair at this exact line minus the effective exchange cost, net of platform fees.</li>
+              <li>One book cannot make the edge, and a book more than 8 points off the rest is ignored.</li>
+            </ul>
+            <div class="hu-links"><button type="button" class="hu-jump" data-hu-jump="group:exchanges">Open Exchanges →</button></div>
+          </div>
+          <div class="hu-card" style="--hu-accent:#19c37d">
+            <h4><span class="hu-ico">🏦</span>Traditional</h4>
+            <ul>
+              <li><b>Best price</b> · sportsbook prices compared with the fair market price. Columns: Player, Stat, Line, Book, Price, Fair, Edge.</li>
+              <li><b>Arb</b> · Over and Under at different books where both sides lock a profit. Columns show Arb %, $ on Over, $ on Under, and Profit for your <b>Stake $</b>.</li>
+              <li>Arb desks: <b>Traditional</b>, <b>DFS</b>, <b>Exchange</b>, and <b>DFS vs books</b>.</li>
+            </ul>
+            <div class="hu-links"><button type="button" class="hu-jump" data-hu-jump="view:books">Best price →</button><button type="button" class="hu-jump" data-hu-jump="view:arb">Arb →</button></div>
+          </div>
+          <div class="hu-card" style="--hu-accent:#e7b549">
+            <h4><span class="hu-ico">🧭</span>Tool tabs</h4>
+            <ul>
+              <li><b>Game Preview</b> · pick a game for lines, best book prices, Kalshi volume, Hot / Cold hit rates, best props, and correlated ideas. NBA games also show projected lineups and injuries.</li>
+              <li><b>Bet Slips</b> · PrizePicks slips built with <b>+ slip</b>. Cash % for each slip size is compared with the payout break-even.</li>
+              <li><b>My Bets</b> · plays saved with <b>+ bet</b> or from a player profile. Filter by sport, date, type, and book, or group by game.</li>
+              <li><b>Volume</b> · Kalshi markets with Price ¢, $ Traded, % Event $, % Slate $, 24h $, and OI.</li>
+            </ul>
+            <div class="hu-links"><button type="button" class="hu-jump" data-hu-jump="section:preview">Game Preview →</button><button type="button" class="hu-jump" data-hu-jump="section:slip">Bet Slips →</button><button type="button" class="hu-jump" data-hu-jump="section:bets">My Bets →</button><button type="button" class="hu-jump" data-hu-jump="section:volume">Volume →</button></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="hu-sec">
+        <div class="hu-sec-head"><h3>Filters, books, and layout</h3><span>Above the board.</span></div>
+        <div class="hu-grid">
+          <div class="hu-card" style="--hu-accent:#3d7bff">
+            <h4><span class="hu-ico">🔎</span>Filters</h4>
+            <ul>
+              <li><b>Sport</b>, team, game (search games), stat, side (Over / Under, Yes, No), tier, pick size, and date (Today, Tomorrow, or a date).</li>
+              <li><b>Min %</b> hides rows under that hit rate. On Dabble, Betr, and the exchanges it becomes <b>Min edge</b>.</li>
+              <li><b>2+ books</b> ignores Fantasy Score and requires two sportsbook prices.</li>
+              <li><b>Search players…</b> finds a player by name.</li>
+              <li>The section menu also opens Game lines, NFL news, NFL injuries, NFL player logs, and NFL stacks.</li>
+              <li>On a phone, tap <b>Filters</b> to open them.</li>
+            </ul>
+          </div>
+          <div class="hu-card" style="--hu-accent:#19c37d">
+            <h4><span class="hu-ico">📚</span>Books and layout</h4>
+            <ul>
+              <li>The <b>Books</b> row turns book columns on or off. <b>Default books</b> restores the starting set.</li>
+              <li><b>Table</b> shows one row per line. <b>Player cards</b> groups a player's lines on one card. Phones start on Player cards.</li>
+              <li>Click a column header to sort. <b>Show more</b> loads more rows.</li>
+              <li><b>Refresh</b> reloads the latest data. The time next to it shows when the data was updated.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section class="hu-sec">
+        <div class="hu-sec-head"><h3>Board columns</h3><span>PrizePicks, Underdog, Pick6, Dabble, Betr, +EV, All props, and the exchange views.</span></div>
+        <div class="hu-table-wrap">
+          <table class="hu-table">
+            <thead><tr><th>Column</th><th>What it shows</th></tr></thead>
+            <tbody>
+              <tr><td>Player</td><td>Name and position, sport tag, matchup, start time (CT), spread, total, venue and weather icons, and injury or news flags. Click the name to open the player popup.</td></tr>
+              <tr><td>Stat</td><td>The prop, such as Pass Yds, Rush Yds, or Pts+Rebs.</td></tr>
+              <tr><td>Line</td><td>Over or Under tag and the number.</td></tr>
+              <tr><td>Tier</td><td>PrizePicks tier: Standard, Demon, Goblin, or Alternate. Other views show Standard or Alt.</td></tr>
+              <tr><td>% to Hit</td><td>Estimated chance the side hits.</td></tr>
+              <tr><td>Edge</td><td>On DFS views, % to Hit minus the break-even of the selected pick size. On Dabble, Betr, and exchanges, fair price minus the book's price. <b>+ slip</b> and <b>+ bet</b> sit under it.</td></tr>
+              <tr><td>Best</td><td>The best available price and the book offering it.</td></tr>
+              <tr><td>Book columns</td><td>Each book's price. A smaller number under a price is that book's line when it differs, and Kalshi also shows volume.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="hu-sec">
+        <div class="hu-sec-head"><h3>Visual signal decoder</h3><span>These samples use the dashboard's real styles.</span></div>
+        <div class="hu-legend">
+          <div class="hu-leg">
+            <h4>PrizePicks tiers</h4>
+            <div class="hu-leg-row"><span class="tier std">Standard</span><span>Standard line</span></div>
+            <div class="hu-leg-row"><span class="tier demon">Demon</span><span>Demon line</span></div>
+            <div class="hu-leg-row"><span class="tier goblin">Goblin</span><span>Goblin line</span></div>
+            <div class="hu-leg-row"><span class="tier alt">Alternate</span><span>Alternate line</span></div>
+          </div>
+          <div class="hu-leg">
+            <h4>Side</h4>
+            <div class="hu-leg-row"><span class="tag over">Over</span><span>Over or Yes side</span></div>
+            <div class="hu-leg-row"><span class="tag under">Under</span><span>Under or No side</span></div>
+          </div>
+          <div class="hu-leg">
+            <h4>% to Hit and Edge colors</h4>
+            <div class="hu-leg-row"><span class="pct good">58.0%</span><span><b>Green</b> · at or above the break-even (Edge 0 or better)</span></div>
+            <div class="hu-leg-row"><span class="pct ok">53.5%</span><span><b>Yellow</b> · within 2 points under the break-even</span></div>
+            <div class="hu-leg-row"><span class="pct bad">48.0%</span><span><b>Red</b> · more than 2 points under the break-even</span></div>
+          </div>
+          <div class="hu-leg">
+            <h4>Player popup verdict</h4>
+            <div class="hu-leg-row"><span class="sum-kicker">Strong</span><span>Positive edge and recent games support the side</span></div>
+            <div class="hu-leg-row"><span class="sum-kicker">Lean</span><span>Edge is positive or thin, recent form does not fight it</span></div>
+            <div class="hu-leg-row"><span class="sum-kicker warn">Mixed</span><span>Price is ok, but recent games lean the other way</span></div>
+            <div class="hu-leg-row"><span class="sum-kicker warn">Weak</span><span>Hit rate is below the break-even</span></div>
+            <div class="hu-leg-row"><span class="sum-kicker">No sheet price</span><span>No price on the sheet for this line</span></div>
+          </div>
+          <div class="hu-leg">
+            <h4>Chart bars</h4>
+            <div class="hu-leg-row"><span class="hu-swatch" style="background:#3ee09a"></span><span><b>Green</b> · over the line</span></div>
+            <div class="hu-leg-row"><span class="hu-swatch" style="background:#ff7a86"></span><span><b>Red</b> · under the line</span></div>
+            <div class="hu-leg-row"><span class="hu-swatch" style="background:#8b9bb4"></span><span><b>Gray</b> · push. The left bar is the most recent game.</span></div>
+          </div>
+          <div class="hu-leg">
+            <h4>Row icons</h4>
+            <div class="hu-leg-row"><span class="venue-ico">🌤️</span><span>Outdoor venue (🏟️ dome or indoor, 🔃 retractable roof)</span></div>
+            <div class="hu-leg-row"><span class="venue-ico">🌧️</span><span>Weather. Hover or tap for the condition and temperature.</span></div>
+            <div class="hu-leg-row"><span class="flag inj"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path fill="currentColor" d="M8 1.5A6.5 6.5 0 1 0 8 14.5 6.5 6.5 0 0 0 8 1.5zm.75 3v2.75H11.5v1.5H8.75V12h-1.5V8.75H4.5v-1.5h2.75V4.5h1.5z"/></svg></span><span>Injury flag</span></div>
+            <div class="hu-leg-row"><span class="flag news"><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path fill="currentColor" d="M2 3.5h9.5A1.5 1.5 0 0 1 13 5v7.5h1V5a2.5 2.5 0 0 0-2.5-2.5H2v1zm0 2h8v1H2v-1zm0 2.5h8v1H2V8zm0 2.5h5v1H2v-1zM1 3v11h10.5A1.5 1.5 0 0 0 13 12.5v-7H2.5V3H1z"/></svg></span><span>News flag</span></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="hu-sec">
+        <div class="hu-sec-head"><h3>Player popup</h3><span>Click any player name on the board, a card, Game Preview, or My Bets.</span></div>
+        <div class="hu-grid">
+          <div class="hu-card" style="--hu-accent:#3d7bff">
+            <h4><span class="hu-ico">👤</span>Header and other lines</h4>
+            <ul>
+              <li><b>This bet</b> shows the side, line, stat, <b>To hit</b>, <b>Edge</b>, and <b>Last 5</b>, with <b>Add to My Bets</b>.</li>
+              <li>The <b>Also</b> row lists the player's other lines. Tap a chip to switch the popup to that line.</li>
+              <li>Basic lines are included, such as Rush Yds for running backs and Pass Yds for quarterbacks. If PrizePicks has no standard line for a stat, the standard line average is used.</li>
+            </ul>
+          </div>
+          <div class="hu-card" style="--hu-accent:#19c37d">
+            <h4><span class="hu-ico">📑</span>Popup tabs</h4>
+            <ul>
+              <li><b>Bet</b> · the verdict, the numbers behind it, a <b>What to do</b> box, last 5 games, and season, home, away, and opponent splits.</li>
+              <li><b>Chart</b> · last games as bars against the line, with <b>Show more games</b> and splits.</li>
+              <li><b>Game log</b> · game-by-game stats, newest first. NFL logs show week, fantasy points, receiving, rushing, and snaps. NBA logs show minutes, the prop, and box-score stats.</li>
+              <li><b>Usage</b> · NFL snaps, routes, and targets by week. NBA minutes and stat averages.</li>
+              <li><b>DVP</b> · what the opponent allows to the player's position, with its rank.</li>
+              <li><b>Projections</b> · NBA projections, the PP standard line, and on/off court impact. NFL shows that projections are available for NBA only.</li>
+              <li><b>Lines</b> · every book and line for this stat. <b>+</b> saves a book, side, and line to My Bets. Also shows Kalshi volume.</li>
+            </ul>
+          </div>
+        </div>
+      </section>
+
+      <section class="hu-sec">
+        <div class="hu-sec-head"><h3>Member FAQ</h3><span>Tap a question to expand.</span></div>
+        <div class="hu-faq">
+          <details><summary>How is Edge calculated?</summary><div class="hu-a">On the DFS views, Edge is % to Hit minus the break-even of the pick size selected in the pick-size menu. On Dabble, Betr, and the exchanges, Edge is the traditional-book fair at that line minus the book's price.</div></details>
+          <details><summary>Why does the break-even change?</summary><div class="hu-a">Each pick size and app has its own payout, so the break-even changes with the pick-size menu (for example PP 5-Pick is 54.9%). On Underdog and Pick6 the menu shows UD or P6 break-evens. Exchange views use 50%.</div></details>
+          <details><summary>What do Demon, Goblin, and Alternate mean?</summary><div class="hu-a">They are PrizePicks line types. Demon lines are harder and pay more, Goblin lines are easier and pay less, and Alternate lines are extra numbers. The tier filter on the PrizePicks view chooses which ones show, and it starts on PP Standard.</div></details>
+          <details><summary>Where are the game logs and charts?</summary><div class="hu-a">Open a player by clicking the name. The popup has <b>Game log</b> and <b>Chart</b> tabs for NFL and NBA players.</div></details>
+          <details><summary>Why does a basic line sometimes not appear for a player?</summary><div class="hu-a">The popup lists the player's other standard lines in the Also row, including Rush Yds for running backs and Pass Yds for quarterbacks. When PrizePicks does not post the standard line, the standard line average is shown instead. If the stat is not on the PrizePicks sheet at all, there is no line to show.</div></details>
+          <details><summary>What are Game Preview Hot and Cold hit rates based on?</summary><div class="hu-a">Hot and Cold hit rates in Game Preview use PrizePicks standard lines only.</div></details>
+          <details><summary>Are my slips and bets saved?</summary><div class="hu-a">Bet Slips and My Bets are saved in this browser on this device. Clearing browser data removes them.</div></details>
+          <details><summary>Any tips for using the dashboard on mobile?</summary><div class="hu-a">Swipe the tab rows left and right to reach every view and tab, including How to Use. Tap <b>Filters</b> to open the filters, scroll tables sideways, and the player popup opens full-screen.</div></details>
+        </div>
+        <div class="hu-tour-row">
+          <button type="button" class="hu-tour-btn" data-tour-start><svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M8 5.2v13.6a1 1 0 0 0 1.53.85l10.6-6.8a1 1 0 0 0 0-1.7L9.53 4.35A1 1 0 0 0 8 5.2z"/></svg> Start Interactive Tour</button>
+        </div>
+      </section>
+    </div>
   </div>
   <div id="popup" class="popup" hidden>
     <div class="popup-card" id="popupCard"></div>
   </div>
   <div id="flagTip" class="flag-tip" hidden></div>
-  <script src="./app.js?v=1110z"></script>
+  <script src="./app.js?v=1218hu"></script>
+  <div id="tourRoot" hidden aria-hidden="true">
+    <div class="tour-blocker cut" id="tourBlocker"></div>
+    <div id="tourSpot" hidden></div>
+    <div id="tourPop" role="dialog" aria-modal="true" aria-labelledby="tourTitle" aria-describedby="tourText" tabindex="-1">
+      <div class="tour-top"><span class="tour-count" id="tourCount">Step 1 of 10</span><button type="button" class="tour-x" id="tourClose" aria-label="Exit tour" title="Exit tour">&#10005;</button></div>
+      <div class="tour-bar" id="tourBar" aria-hidden="true"></div>
+      <h3 id="tourTitle"></h3>
+      <p id="tourText"></p>
+      <div class="tour-foot">
+        <span class="tour-keys">&larr; &rarr; to move &middot; Esc to exit</span>
+        <div class="tour-nav">
+          <button type="button" class="secondary" id="tourExit">Exit</button>
+          <button type="button" class="secondary" id="tourBack">Back</button>
+          <button type="button" class="primary" id="tourNext">Next &rarr;</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <script src="./howto.js?v=1218hu"></script>
 </body>
 </html>
