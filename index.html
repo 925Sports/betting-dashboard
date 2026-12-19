@@ -8,7 +8,7 @@
   <link rel="icon" type="image/png" href="./favicon-32.png" sizes="32x32" />
   <link rel="icon" type="image/png" href="./favicon-16.png" sizes="16x16" />
   <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
-  <link rel="stylesheet" href="./styles.css?v=1218hu" />
+  <link rel="stylesheet" href="./styles.css?v=1219fix" />
 </head>
 <body>
   <div id="loader" class="loader">
@@ -150,10 +150,13 @@
       <div class="ticker-track" id="tickerTrack"></div>
     </div>
 
-    <div class="books-bar">
-      <div class="books-label">Books</div>
+    <div class="books-bar" id="booksBar">
+      <div class="books-bar-head">
+        <div class="books-label">Books</div>
+        <button type="button" class="books-toggle" id="booksToggle" aria-expanded="false" aria-controls="bookPicks"><span>Books (<span id="booksOnCount">0</span> on)</span> <span class="books-arrow" aria-hidden="true">▾</span></button>
+        <button type="button" class="tab" id="booksReset">Default books</button>
+      </div>
       <div class="books-picks" id="bookPicks"></div>
-      <button type="button" class="tab" id="booksReset">Default books</button>
     </div>
 
     <div class="table-wrap" id="propsWrap">
@@ -564,7 +567,7 @@
     <div class="popup-card" id="popupCard"></div>
   </div>
   <div id="flagTip" class="flag-tip" hidden></div>
-  <script src="./app.js?v=1218hu"></script>
+  <script src="./app.js?v=1219fix"></script>
   <div id="tourRoot" hidden aria-hidden="true">
     <div class="tour-blocker cut" id="tourBlocker"></div>
     <div id="tourSpot" hidden></div>
@@ -583,6 +586,6 @@
       </div>
     </div>
   </div>
-  <script src="./howto.js?v=1218hu"></script>
+  <script src="./howto.js?v=1219fix"></script>
 </body>
 </html>

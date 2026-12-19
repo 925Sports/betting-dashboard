@@ -116,6 +116,8 @@ input[type="search"] { min-width: 200px; flex: 1; }
 input[type="number"] { width: 72px; }
 label.chk { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
 .count { margin-left: auto; color: var(--muted); font-size: 12px; }
+.books-bar-head { display: contents; }
+.books-toggle { display: none; }
 .books-label { color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
 .books-picks { display: flex; flex-wrap: wrap; gap: 6px; flex: 1; }
 .book-pick {
@@ -722,6 +724,7 @@ th[data-key="line"], td.line-cell, td.line-stack {
 .stack-score { color: var(--green); font-weight: 700; }
 
 .preview-layout { display: grid; grid-template-columns: 280px 1fr; gap: 14px; align-items: start; }
+.preview-layout > *, .preview-grid > *, .preview-card { min-width: 0; max-width: 100%; }
 @media (max-width: 900px) { .preview-layout { grid-template-columns: 1fr; } }
 .preview-list {
   background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
@@ -1248,4 +1251,188 @@ html.tour-open, html.tour-open body { overflow: hidden; }
    instead of widening the page and cutting off the last tab. */
 @media (max-width: 800px) {
   .bar-top > .tool-tabs { min-width: 0; max-width: 100%; flex: 0 1 auto; }
+}
+
+
+/* === Best Price & Arb Mobile Cards === */
+.pcard-meta-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  padding: 6px 10px; border-radius: 8px; background: #0b1220; border: 1px solid var(--line);
+  font-size: 12px;
+}
+.pcard-book { display: inline-flex; align-items: center; gap: 6px; font-weight: 700; }
+.pcard-legs { display: grid; gap: 6px; }
+.pcard-leg {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 10px; border-radius: 8px; background: #0b1220; border: 1px solid var(--line);
+  font-size: 12.5px;
+}
+.pcard-leg-l { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.pcard-leg-r { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pcard-leg-r b { display: block; font-size: 13px; }
+.pcard-leg-r span { color: var(--muted); font-size: 11px; }
+
+/* === High-Impact Mobile UX Fixes (<= 800px) === */
+@media (max-width: 800px) {
+  /* 1. Collapsible full-width Books bar */
+  .books-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding: 8px 10px;
+  }
+  .books-bar-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+  }
+  .books-label { display: none; }
+  .books-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--chip);
+    color: var(--text);
+    border: 1px solid #35507c;
+    border-radius: 999px;
+    padding: 7px 13px;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    min-height: 38px;
+  }
+  .books-bar #booksReset {
+    padding: 7px 12px;
+    min-height: 38px;
+    font-size: 12px;
+  }
+  .books-bar .books-picks {
+    display: none;
+    width: 100%;
+  }
+  .books-bar.open .books-picks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    width: 100%;
+  }
+  .books-bar.open .books-arrow {
+    display: inline-block;
+    transform: rotate(180deg);
+  }
+
+  /* 2. Mobile Table layout: cap sticky Player column so Stat, Line, % to Hit, Edge show */
+  .table-wrap {
+    max-height: none;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  #propsWrap table { font-size: 12px; }
+  #propsWrap th, #propsWrap td { padding: 9px 6px; }
+  #propsWrap table thead th:first-child,
+  #propsWrap table tbody td:first-child {
+    width: 118px;
+    min-width: 112px;
+    max-width: 32vw;
+    white-space: normal;
+    overflow: hidden;
+  }
+  #propsWrap td.line-cell,
+  #propsWrap th:nth-child(3) {
+    width: 66px;
+    min-width: 60px;
+    max-width: 72px;
+    white-space: normal;
+    text-align: center;
+  }
+  #propsWrap th[data-key="pp_tier"],
+  #propsWrap td:has(> .tier) {
+    display: none;
+  }
+  #propsWrap td:first-child .player-row {
+    flex-wrap: wrap;
+    gap: 4px;
+    align-items: center;
+  }
+  #propsWrap td:first-child .headshot {
+    width: 24px;
+    height: 24px;
+    flex-basis: 24px;
+  }
+  #propsWrap td:first-child .player-btn {
+    font-size: 12.5px;
+    line-height: 1.2;
+    text-align: left;
+    white-space: normal;
+    word-break: break-word;
+  }
+  #propsWrap td:first-child .game,
+  #propsWrap td:first-child .script {
+    white-space: normal;
+    font-size: 10px;
+    line-height: 1.25;
+  }
+  #propsWrap td:nth-child(2) {
+    white-space: normal;
+    min-width: 64px;
+    max-width: 92px;
+    font-size: 11.5px;
+    line-height: 1.2;
+  }
+  #propsWrap .line-cell .line-num { font-size: 13px; }
+  #propsWrap .pct { min-width: 38px; padding: 2px 5px; font-size: 11.5px; }
+
+  /* 3. Comfortable mobile tap targets on card action buttons */
+  .pcard-actions .slip-add,
+  .pcard-actions .like-btn,
+  .pcard-actions .like-line {
+    min-height: 38px;
+    padding: 8px 13px;
+    font-size: 13px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* 5. My Bets & Bet Slips header wrap cleanly with 0 horizontal overflow */
+  .bets-panel .slip-head,
+  .slip-panel .slip-head {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .bets-panel .slip-head > div:first-child,
+  .slip-panel .slip-head > div:first-child {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+  .bets-panel .slip-head label.chk {
+    flex: 1 1 calc(50% - 6px);
+    min-width: 0;
+    font-size: 12px;
+  }
+  .bets-panel .slip-head label.chk select {
+    flex: 1;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .bets-panel .slip-head #betsClear {
+    margin-left: auto;
+    min-height: 38px;
+    padding: 7px 14px;
+  }
+
+  /* 6. Game Preview 0 horizontal overflow */
+  .preview-layout,
+  .preview-grid {
+    max-width: 100%;
+  }
+  .preview-card {
+    overflow-x: auto;
+  }
+  .gm-col {
+    min-width: 0;
+    width: 100%;
+  }
 }

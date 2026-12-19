@@ -137,10 +137,10 @@ def no_vig_two_way(over_price, under_price):
     io = american_to_implied(over_price)
     iu = american_to_implied(under_price)
     if io is None or iu is None:
-        return io, iu
+        return None, None
     total = io + iu
     if total <= 0:
-        return io, iu
+        return None, None
     return io / total, iu / total
 
 
@@ -310,9 +310,12 @@ def collect_combo(sheet_rows, hours_ahead: int):
         broadcasts = (r.get("Broadcasts") or "").strip()
         event_id = r.get("id") or f"{away}|{home}|{player}|{market}|{point}"
         stat = stat_label(market)
+        over_px = to_float(r.get("Over Price"))
+        under_px = to_float(r.get("Under Price"))
+        nv_o, nv_u = no_vig_two_way(over_px, under_px)
         sides = [
-            ("Over", to_float(r.get("Over Price")), _pct_frac(r.get("Average No-Vig Over %") or r.get("No-Vig Over %"))),
-            ("Under", to_float(r.get("Under Price")), _pct_frac(r.get("Average No-Vig Under %") or r.get("No-Vig Under %"))),
+            ("Over", over_px, nv_o),
+            ("Under", under_px, nv_u),
         ]
         for side, price, nv in sides:
             if price is None and nv is None:
@@ -406,10 +409,13 @@ def attach_no_vig(raw):
         under = sides.get("Under") or sides.get("No")
         if over and under:
             nv_o, nv_u = no_vig_two_way(over.get("price"), under.get("price"))
-            if over and over.get("no_vig") is None:
-                over["no_vig"] = nv_o
-            if under and under.get("no_vig") is None:
-                under["no_vig"] = nv_u
+            over["no_vig"] = nv_o
+            under["no_vig"] = nv_u
+        else:
+            if over:
+                over["no_vig"] = None
+            if under:
+                under["no_vig"] = None
 
 
 YESNO_STATS = {"Anytime TD", "1st TD", "Anytime Goal", "First Goal", "Double-Double", "Triple-Double"}
