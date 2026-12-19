@@ -1,13 +1,13 @@
 {
-  "updated": "2026-12-19T15:10:15Z",
+  "updated": "2026-12-19T15:24:55Z",
   "source": "google_sheet_csv+kalshi",
-  "row_count": 14375,
-  "cfb_rows": 3757,
+  "row_count": 14387,
+  "cfb_rows": 2945,
   "mlb_rows": 2661,
-  "soccer_rows": 33515,
+  "soccer_rows": 32645,
   "wnba_rows": 0,
-  "cbb_rows": 5292,
-  "nba_rows": 11776,
+  "cbb_rows": 5664,
+  "nba_rows": 12232,
   "nhl_rows": 2741,
   "game_count": 31
 }
