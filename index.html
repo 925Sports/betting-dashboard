@@ -8,19 +8,56 @@
   <link rel="icon" type="image/png" href="./favicon-32.png" sizes="32x32" />
   <link rel="icon" type="image/png" href="./favicon-16.png" sizes="16x16" />
   <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
-  <link rel="stylesheet" href="./styles.css?v=1221gp" />
+  <link rel="stylesheet" href="./styles.css?v=1221ux" />
 </head>
 <body>
-  <div id="loader" class="loader">
-    <div class="field">
-      <div class="yard"></div>
-      <div class="football" aria-hidden="true">
-        <span class="laces"></span>
+  <div id="loader" class="loader boot-mode">
+    <div class="boot-card">
+      <div class="field">
+        <div class="yard"></div>
+        <div class="football" aria-hidden="true">
+          <span class="laces"></span>
+        </div>
+      </div>
+      <div class="boot-brand">
+        <div class="boot-title">+EV Optimizer</div>
+        <div class="boot-tag">NineToFiveSports · Live Edge Engine</div>
+      </div>
+      <div class="loader-sub" id="loaderText">Loading live prop slate…</div>
+      <div class="loader-bar"><span id="bootFill"></span></div>
+      <div class="boot-pct" id="bootPct">8%</div>
+      <ul class="boot-steps" id="bootSteps">
+        <li data-step="slate" class="active">Loading live prop slate</li>
+        <li data-step="edges">Calculating +EV edges &amp; fair odds</li>
+        <li data-step="sync">Syncing game logs &amp; projections</li>
+        <li data-step="ready">Ready</li>
+      </ul>
+      <div class="boot-slow">Taking longer than usual — finishing up…</div>
+    </div>
+  </div>
+
+  <div class="setup-overlay" id="setupPrompt" hidden>
+    <div class="setup-card" role="dialog" aria-modal="true" aria-labelledby="setupTitle" tabindex="-1">
+      <button type="button" class="setup-x" id="setupClose" aria-label="Close" title="Close">&times;</button>
+      <div class="setup-brand">
+        <span class="setup-brand-dot" aria-hidden="true"></span>
+        <span>NineToFiveSports · +EV Optimizer</span>
+      </div>
+      <div class="setup-steps" id="setupSteps">
+        <button type="button" class="setup-step on" data-setup-step="1"><i>1</i><span>Market</span></button>
+        <span class="setup-sep" aria-hidden="true"></span>
+        <button type="button" class="setup-step" data-setup-step="2" disabled><i>2</i><span>Book</span></button>
+      </div>
+      <h2 id="setupTitle">Choose your market</h2>
+      <p class="setup-lead" id="setupLead">Pick where you want to shop for +EV edges today, then choose your book.</p>
+      <div id="setupBody"></div>
+      <div class="setup-foot">
+        <button type="button" class="setup-btn-ghost" id="setupBack" hidden>&larr; Back</button>
+        <div class="setup-foot-right">
+          <button type="button" class="setup-btn-ghost" id="setupSkip">Skip &amp; browse board</button>
+        </div>
       </div>
     </div>
-    <div class="loader-title">+EV Optimizer</div>
-    <div class="loader-sub" id="loaderText">Warming up the slate…</div>
-    <div class="loader-bar"><span></span></div>
   </div>
 
   <header class="bar">
@@ -190,31 +227,32 @@
     </div>
 
     <div id="slipPanel" class="slip-panel" hidden>
-      <div class="slip-head">
-        <div>
-          <div class="brand-title">PrizePicks slips</div>
-          <div class="line-note">Legs multiply into a cash %. A size is a good bet when that cash % beats the payout break-even.</div>
+      <div class="slip-hero">
+        <div class="slip-hero-left">
+          <div class="slip-eyebrow">Slip Manager</div>
+          <div class="brand-title">Bet Slips</div>
+          <div class="line-note">Correlated game stacks and multi-leg PrizePicks slips ranked by combined cash % and +EV edge.</div>
         </div>
-        <button type="button" class="book-pick" id="slipClear">Clear</button>
+        <div class="slip-hero-right">
+          <div class="slip-kpis" id="slipKpis"></div>
+          <button type="button" class="slip-clear-btn" id="slipClear">Clear Slips</button>
+        </div>
       </div>
-      <div id="slipList" class="slip-legs"></div>
-      <div id="slipSizes" class="slip-sizes"></div>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Place bet</th>
-              <th>Legs</th>
-              <th>Cash %</th>
-              <th>Break-even</th>
-              <th>Edge</th>
-              <th>Payout</th>
-            </tr>
-          </thead>
-          <tbody id="slipBody"></tbody>
-        </table>
+      <div id="slipPrunedNote" class="pruned-note" hidden></div>
+      <section id="slipCorrWrap" class="corr-section"></section>
+      <section class="slip-builder-card">
+        <div class="slip-sec-head">
+          <div>
+            <h3>Active Slip Builder · PrizePicks</h3>
+            <div class="line-note">Add legs from the board or Game Preview. Legs multiply into a cash % vs. payout break-even.</div>
+          </div>
+          <span class="gp-count-pill" id="slipLegCount">0 legs</span>
+        </div>
+        <div id="slipList" class="slip-legs"></div>
+        <div id="slipSizes" class="slip-sizes"></div>
+        <div id="slipCombosWrap" class="slip-combos-grid"></div>
         <div class="empty" id="slipEmpty" style="display:none"></div>
-      </div>
+      </section>
     </div>
 
     <div id="betsPanel" class="bets-panel" hidden>
@@ -235,6 +273,8 @@
         <label class="chk"><input type="checkbox" id="betsGroupGame" /> Group by game</label>
         <button type="button" class="book-pick" id="betsClear">Clear</button>
       </div>
+      <div id="betsPrunedNote" class="pruned-note" hidden></div>
+      <section id="betsCorrWrap" class="corr-section"></section>
       <div id="betsGrid" class="bets-grid"></div>
       <div class="empty" id="betsEmpty">No bets saved yet. Use + bet on a row, or add a book line from a player profile.</div>
     </div>
@@ -585,7 +625,7 @@
     <div class="popup-card" id="popupCard"></div>
   </div>
   <div id="flagTip" class="flag-tip" hidden></div>
-  <script src="./app.js?v=1221gp"></script>
+  <script src="./app.js?v=1221ux"></script>
   <div id="tourRoot" hidden aria-hidden="true">
     <div class="tour-blocker cut" id="tourBlocker"></div>
     <div id="tourSpot" hidden></div>
@@ -604,6 +644,6 @@
       </div>
     </div>
   </div>
-  <script src="./howto.js?v=1221gp"></script>
+  <script src="./howto.js?v=1221ux"></script>
 </body>
 </html>

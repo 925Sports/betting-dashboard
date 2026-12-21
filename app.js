@@ -121,6 +121,10 @@ const state = {
   slip: [],
   slipSize: 5,
   picks: [],
+  corrStacks: [],
+  gpSelected: new Map(),
+  gpCollapsed: new Set(),
+  autoPrunedCount: 0,
   previewGame: "",
   minBooks: true,
   alignedOnly: false,
@@ -3220,15 +3224,386 @@ function slipCombos(size) {
   }).filter(Boolean).sort((a, b) => b.edge - a.edge).slice(0, 15);
 }
 
+function ctDateKey(val) {
+  const d = val instanceof Date ? val : parseWhen(val);
+  if (!d || Number.isNaN(d.getTime())) return "";
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit",
+    }).formatToParts(d);
+    const y = parts.find((p) => p.type === "year")?.value || "";
+    const m = parts.find((p) => p.type === "month")?.value || "";
+    const day = parts.find((p) => p.type === "day")?.value || "";
+    return y && m && day ? `${y}-${m}-${day}` : "";
+  } catch (_) {
+    return d.toISOString().slice(0, 10);
+  }
+}
+
+function betStartMs(item) {
+  if (!item) return null;
+  if (Number.isFinite(Number(item.startMs)) && Number(item.startMs) > 0) return Number(item.startMs);
+  const raw = item.when || item.commence_time || "";
+  const d = parseWhen(raw);
+  return d ? d.getTime() : null;
+}
+
+function normGameLabel(g) {
+  return String(g || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+
+function activeUpcomingGameSet() {
+  const set = new Set();
+  const props = state.liveProps || [];
+  props.forEach((r) => {
+    const m = matchup(r);
+    if (m) set.add(normGameLabel(m));
+    if (r.game) set.add(normGameLabel(r.game));
+    const gk = gameKeyOf(r);
+    if (gk) set.add(normGameLabel(gk));
+  });
+  (state.data?.games || []).forEach((g) => {
+    if (hasStarted(g.commence_time)) return;
+    const m = matchup(g);
+    if (m) set.add(normGameLabel(m));
+    if (g.game) set.add(normGameLabel(g.game));
+  });
+  return set;
+}
+
+function isExpiredBet(item, activeGames) {
+  if (!item) return true;
+  const ms = betStartMs(item);
+  if (ms != null) return ms <= Date.now();
+  const todayCt = ctDateKey(new Date());
+  if (item.slateDate && todayCt && String(item.slateDate) < todayCt) return true;
+  if (activeGames && activeGames.size > 0) {
+    const g = normGameLabel(item.game || item.gameKey || "");
+    if (g && !activeGames.has(g)) return true;
+  }
+  return false;
+}
+
+function saveCorrStacks() {
+  try { localStorage.setItem("ev_corr_stacks", JSON.stringify(state.corrStacks || [])); } catch (_) {}
+}
+
+function restoreCorrStacks() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("ev_corr_stacks") || "[]");
+    state.corrStacks = Array.isArray(saved)
+      ? saved.filter((s) => s && Array.isArray(s.legs) && s.legs.length)
+      : [];
+  } catch (_) {
+    state.corrStacks = [];
+  }
+}
+
+function renderPrunedNotes() {
+  const n = state.autoPrunedCount || 0;
+  ["slipPrunedNote", "betsPrunedNote"].forEach((id) => {
+    const el = $(id);
+    if (!el) return;
+    if (!n) {
+      el.hidden = true;
+      el.innerHTML = "";
+      return;
+    }
+    el.hidden = false;
+    el.innerHTML = `<span>Auto-cleared <b>${n}</b> expired bet${n === 1 ? "" : "s"} from past slates.</span><button type="button" data-dismiss-pruned aria-label="Dismiss">&times;</button>`;
+  });
+}
+
+function pruneExpiredBets(opts) {
+  const useActiveGames = !!(opts && opts.useActiveGames);
+  const activeGames = useActiveGames ? activeUpcomingGameSet() : null;
+  let removed = 0;
+
+  // 1. Prune My Bets
+  const prevPicks = state.picks || [];
+  const nextPicks = prevPicks.filter((p) => {
+    if (isExpiredBet(p, activeGames)) { removed++; return false; }
+    return true;
+  });
+  if (nextPicks.length !== prevPicks.length) {
+    state.picks = nextPicks;
+    savePicks();
+  }
+
+  // 2. Prune PrizePicks Slip
+  const prevSlip = state.slip || [];
+  const nextSlip = prevSlip.filter((r) => {
+    if (isExpiredBet(r, activeGames)) { removed++; return false; }
+    return true;
+  });
+  if (nextSlip.length !== prevSlip.length) {
+    state.slip = nextSlip;
+    saveSlip();
+  }
+
+  // 3. Prune Correlated Stacks (and drop empty stacks)
+  const prevStacks = state.corrStacks || [];
+  let stacksChanged = false;
+  const nextStacks = [];
+  prevStacks.forEach((st) => {
+    if (isExpiredBet(st, activeGames)) {
+      removed += (st.legs?.length || 1);
+      stacksChanged = true;
+      return;
+    }
+    const keptLegs = (st.legs || []).filter((leg) => {
+      if (isExpiredBet(leg, activeGames)) { removed++; stacksChanged = true; return false; }
+      return true;
+    });
+    if (keptLegs.length) {
+      nextStacks.push(keptLegs.length === st.legs.length ? st : { ...st, legs: keptLegs });
+    } else {
+      stacksChanged = true;
+    }
+  });
+  if (stacksChanged) {
+    state.corrStacks = nextStacks;
+    saveCorrStacks();
+  }
+
+  if (removed > 0) {
+    state.autoPrunedCount = (state.autoPrunedCount || 0) + removed;
+  }
+  updateBetsTab();
+  updateSlipTab();
+  renderPrunedNotes();
+  return removed;
+}
+
+function updateSlipTab() {
+  const tab = document.querySelector('.tab[data-section="slip"]');
+  if (!tab) return;
+  const n = (state.slip?.length || 0) + (state.corrStacks?.length || 0);
+  tab.textContent = n ? `Bet Slips (${n})` : "Bet Slips";
+}
+
+function getDisplayCorrStacks() {
+  const explicit = (state.corrStacks || []).map((st) => ({ ...st, auto: false }));
+  const explicitGames = new Set(explicit.map((st) => normGameLabel(st.game || st.gameKey)));
+  const explicitLegs = new Set();
+  explicit.forEach((st) => (st.legs || []).forEach((l) => {
+    explicitLegs.add(`${normName(l.player)}|${normName(l.stat)}|${String(l.side || "").toLowerCase()}|${l.line}`);
+  }));
+
+  // Auto-group any 2+ legs in My Bets or Bet Slips that share the same game
+  const byGame = new Map();
+  const seenLeg = new Set();
+  const pushLeg = (leg) => {
+    const g = leg.game || "";
+    const gn = normGameLabel(g);
+    if (!gn || explicitGames.has(gn)) return;
+    const baseKey = `${normName(leg.player)}|${normName(leg.stat)}|${String(leg.side || "").toLowerCase()}|${leg.line}`;
+    if (explicitLegs.has(baseKey)) return;
+    const lk = `${baseKey}|${leg.bookKey || "pp"}`;
+    if (seenLeg.has(lk)) return;
+    seenLeg.add(lk);
+    if (!byGame.has(gn)) byGame.set(gn, { game: g, sport: leg.sport || "", when: leg.when || "", legs: [] });
+    byGame.get(gn).legs.push(leg);
+  };
+  (state.picks || []).forEach(pushLeg);
+  (state.slip || []).forEach((r) => pushLeg({
+    player: r.player, stat: r.stat, side: r.side, line: slipLine(r) ?? r.line,
+    bookKey: "prizepicks", book: "PrizePicks", price: null,
+    sport: r.sport || "", game: r.game || matchup(r), when: r.commence_time || r.when || "",
+    headshot: r.headshot || "", event_id: r.event_id || "", market: r.market || "",
+    pp_id: typeof ppId === "function" ? ppId(r) : (r.pp_id || ""),
+    pct_to_hit: r.pct_to_hit,
+  }));
+
+  const autoStacks = [];
+  byGame.forEach((grp, gn) => {
+    if (grp.legs.length < 2) return;
+    const books = [...new Set(grp.legs.map((l) => l.book || BOOK_BY_KEY[l.bookKey]?.name || "Board").filter(Boolean))];
+    const platform = books.length === 1 ? books[0] : "Multi-Book";
+    const sides = [...new Set(grp.legs.map((l) => l.side).filter(Boolean))];
+    const sideWord = sides.length === 1 ? `${sides[0]}s` : "Legs";
+    autoStacks.push({
+      id: `auto_${gn}`,
+      auto: true,
+      game: grp.game,
+      sport: grp.sport,
+      when: grp.when,
+      platform,
+      label: `Same Game · ${grp.legs.length} ${platform} ${sideWord}`,
+      legs: grp.legs,
+    });
+  });
+
+  return [...explicit, ...autoStacks];
+}
+
+function renderCorrStacksHtml() {
+  const stacks = getDisplayCorrStacks();
+  if (!stacks.length) {
+    return `<div class="corr-sec-head">
+        <h3>Correlated Bets · Game Stacks <span class="gp-count-pill">0</span></h3>
+      </div>
+      <div class="corr-empty-tip">Select 2+ plays in <b>Game Preview</b> (or tap a one-click <b>⚡ Stack</b> button like <b>Stack Underdog</b>) to build a correlated same-game stack here and in My Bets. Any 2+ saved bets from the same game also auto-group here.</div>`;
+  }
+  const cards = stacks.map((st) => {
+    const edges = st.legs.map((l) => Number(l.edge)).filter((n) => Number.isFinite(n));
+    const avgEdge = edges.length ? (edges.reduce((a, b) => a + b, 0) / edges.length) : null;
+    const sumEdge = edges.length ? edges.reduce((a, b) => a + b, 0) : null;
+    const edgePill = avgEdge != null
+      ? `<span class="corr-edge-pill">Avg ${avgEdge >= 0 ? "+" : ""}${avgEdge.toFixed(1)} · Sum ${sumEdge >= 0 ? "+" : ""}${sumEdge.toFixed(1)}</span>`
+      : `<span class="corr-edge-pill">${st.legs.length} Legs</span>`;
+    const legsHtml = st.legs.map((leg) => {
+      const bm = BOOK_BY_KEY[leg.bookKey];
+      const bTag = bm ? bookMark(bm, "sm") : (leg.book ? `<span class="gp-pill src">${escapeHtml(leg.book)}</span>` : "");
+      const edgeTxt = Number.isFinite(Number(leg.edge))
+        ? `<span class="${edgeClass(Number(leg.edge))}">${Number(leg.edge) >= 0 ? "+" : ""}${Number(leg.edge).toFixed(1)}</span>`
+        : (leg.pct_to_hit != null ? `<span class="gp-price-pill">${Number(leg.pct_to_hit).toFixed(1)}%</span>` : "");
+      return `<div class="corr-leg-row">
+        <div class="corr-leg-left">
+          <img src="${escapeHtml(leg.headshot || FALLBACK_HEAD)}" alt="" onerror="this.src='${FALLBACK_HEAD}'">
+          <button type="button" class="player-btn" data-player="${escapeHtml(leg.player)}" data-eid="${escapeHtml(leg.event_id || "")}" data-market="${escapeHtml(leg.market || "")}" data-side="${escapeHtml(leg.side || "")}" data-line="${escapeHtml(String(leg.line ?? ""))}">${escapeHtml(leg.player)}</button>
+          ${sideTag(leg.side)} <span class="line-num">${leg.line ?? ""}</span> <span>${escapeHtml(leg.stat)}</span>
+        </div>
+        <div class="corr-leg-right">
+          ${bTag}
+          ${leg.price != null ? `<span class="gp-price-pill">${escapeHtml(String(leg.price))}</span>` : ""}
+          ${edgeTxt}
+        </div>
+      </div>`;
+    }).join("");
+    const ppLegs = st.legs.filter((l) => l.bookKey === "prizepicks");
+    const ppLink = ppLegs.length >= 2 ? ppShareLink(ppLegs) : "";
+    const whenTxt = st.when ? fmtWhen(st.when) : "";
+    return `<article class="corr-card">
+      <div class="corr-card-head">
+        <div>
+          <div class="corr-badges">
+            <span class="corr-badge-game">${escapeHtml(st.game || "Same Game")}</span>
+            <span class="corr-badge-plat">${escapeHtml(st.platform || "Stack")}</span>
+            ${st.auto ? `<span class="corr-badge-auto">Auto-Grouped</span>` : ""}
+          </div>
+          <div class="corr-card-title">${escapeHtml(st.label || `Same Game · ${st.legs.length} Legs`)}</div>
+          ${whenTxt ? `<div class="corr-card-sub">${escapeHtml(st.sport || "")}${st.sport ? " · " : ""}${escapeHtml(whenTxt)}</div>` : ""}
+        </div>
+        ${edgePill}
+      </div>
+      <div class="corr-legs">${legsHtml}</div>
+      <div class="corr-card-foot">
+        ${ppLink ? `<a class="slip-cta" style="width:auto;padding:7px 12px" href="${escapeHtml(ppLink)}" target="_blank" rel="noopener">Open PrizePicks Slip →</a>` : `<span class="line-note">${st.legs.length} correlated legs</span>`}
+        ${st.auto ? "" : `<button type="button" class="gp-stack-clear" data-rm-stack="${escapeHtml(st.id)}">Remove Stack</button>`}
+      </div>
+    </article>`;
+  }).join("");
+  return `<div class="corr-sec-head">
+      <h3>Correlated Bets · Game Stacks <span class="gp-count-pill">${stacks.length}</span></h3>
+      <span class="line-note">Same-game legs stacked together for quick entry across Bet Slips &amp; My Bets.</span>
+    </div>
+    <div class="corr-grid">${cards}</div>`;
+}
+
+function createCorrelatedStackFromLegs(legs, opts) {
+  const clean = (legs || []).filter((l) => l && l.player);
+  if (!clean.length) return null;
+  const books = [...new Set(clean.map((l) => l.book || BOOK_BY_KEY[l.bookKey]?.name || "Board").filter(Boolean))];
+  const platform = opts?.platform || (books.length === 1 ? books[0] : "Multi-Book");
+  const bookKey = books.length === 1 ? (clean[0].bookKey || "board") : "mixed";
+  const sides = [...new Set(clean.map((l) => l.side).filter(Boolean))];
+  const sideWord = sides.length === 1 ? `${sides[0]}s` : "Plays";
+  const game = opts?.game || clean[0].game || "Same Game";
+  const sport = opts?.sport || clean[0].sport || "";
+  const when = clean.map((l) => l.when).filter(Boolean).sort()[0] || opts?.when || "";
+  const startMs = betStartMs({ when }) || null;
+  const slateDate = ctDateKey(when || new Date());
+  const normalizedLegs = clean.map((l) => ({
+    ...l,
+    when: l.when || when,
+    startMs: betStartMs(l) || startMs,
+    slateDate: l.slateDate || ctDateKey(l.when || when || new Date()),
+  }));
+
+  const stack = {
+    id: `stack_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    createdAt: Date.now(),
+    game,
+    gameKey: opts?.gameKey || clean[0].gameKey || "",
+    sport,
+    when,
+    startMs,
+    slateDate,
+    platform,
+    bookKey,
+    label: `Same Game · ${normalizedLegs.length} ${platform} ${sideWord}`,
+    legs: normalizedLegs,
+  };
+  state.corrStacks = [stack, ...(state.corrStacks || [])].slice(0, 20);
+  saveCorrStacks();
+
+  // Also save individual legs to My Bets (deduplicated) and PP legs to Slip
+  let addedPicks = 0;
+  normalizedLegs.forEach((leg) => {
+    const pickObj = {
+      player: leg.player,
+      stat: leg.stat,
+      side: leg.side,
+      line: leg.line,
+      bookKey: leg.bookKey || "board",
+      book: leg.book || BOOK_BY_KEY[leg.bookKey]?.name || "Board",
+      price: leg.price ?? null,
+      sport: leg.sport || sport,
+      game: leg.game || game,
+      when: leg.when || when,
+      startMs: leg.startMs || startMs,
+      slateDate: leg.slateDate || slateDate,
+      headshot: leg.headshot || "",
+      event_id: leg.event_id || "",
+      market: leg.market || "",
+      pp_id: leg.pp_id || "",
+      pct_to_hit: leg.pct_to_hit ?? null,
+      edge: leg.edge ?? null,
+    };
+    const id = pickId(pickObj);
+    if (!state.picks.some((p) => p.id === id)) {
+      state.picks.unshift({ ...pickObj, id, savedAt: Date.now() });
+      addedPicks++;
+    }
+    if (leg.bookKey === "prizepicks") {
+      const liveRow = boardProps().find((r) =>
+        normName(r.player) === normName(leg.player) &&
+        normName(r.stat) === normName(leg.stat) &&
+        String(r.side || "").toLowerCase() === String(leg.side || "").toLowerCase()
+      );
+      addToSlip(liveRow || {
+        player: leg.player, stat: leg.stat, side: leg.side, line: leg.line,
+        sport: leg.sport || sport, game: leg.game || game, headshot: leg.headshot || "",
+        event_id: leg.event_id || "", market: leg.market || "",
+        commence_time: leg.when || when, when: leg.when || when,
+        startMs: leg.startMs || startMs, slateDate: leg.slateDate || slateDate,
+        pct_to_hit: leg.pct_to_hit, pp_id: leg.pp_id || "",
+      }, { quiet: true });
+    }
+  });
+  if (addedPicks) savePicks();
+  updateBetsTab();
+  updateSlipTab();
+  renderSlip();
+  renderBets();
+  toast(`Stacked ${normalizedLegs.length} ${platform} legs into Bet Slips & My Bets`);
+  return stack;
+}
+
 function saveSlip() {
   try {
-    localStorage.setItem("ev_pp_slip", JSON.stringify(state.slip.map((r) => ({
-      player: r.player, stat: r.stat, side: r.side, line: r.line,
-      pp_line: slipLine(r),
-      pp_id: ppId(r), sport: r.sport, game: r.game, headshot: r.headshot,
-      event_id: r.event_id, market: r.market,
-      pct_to_hit: r.pct_to_hit, true_point: r.true_point,
-    }))));
+    localStorage.setItem("ev_pp_slip", JSON.stringify(state.slip.map((r) => {
+      const when = r.commence_time || r.when || "";
+      return {
+        player: r.player, stat: r.stat, side: r.side, line: r.line,
+        pp_line: slipLine(r),
+        pp_id: ppId(r), sport: r.sport, game: r.game || matchup(r), headshot: r.headshot,
+        event_id: r.event_id, market: r.market,
+        when, startMs: betStartMs({ when, startMs: r.startMs }), slateDate: r.slateDate || ctDateKey(when || new Date()),
+        pct_to_hit: r.pct_to_hit, true_point: r.true_point,
+      };
+    })));
   } catch (_) {}
 }
 
@@ -3243,33 +3618,56 @@ function restoreSlip() {
 }
 
 function renderSlip() {
-  const tab = document.querySelector('.tab[data-section="slip"]');
-  if (tab) tab.textContent = state.slip.length ? `Bet Slips (${state.slip.length})` : "Bet Slips";
+  updateSlipTab();
+  renderPrunedNotes();
+
+  const corrWrap = $("slipCorrWrap");
+  if (corrWrap) corrWrap.innerHTML = renderCorrStacksHtml();
+
+  const legCount = $("slipLegCount");
+  if (legCount) legCount.textContent = `${state.slip.length} leg${state.slip.length === 1 ? "" : "s"}`;
+
   const list = $("slipList");
   if (list) {
-    list.innerHTML = state.slip.map((r, i) => {
+    list.innerHTML = state.slip.length ? state.slip.map((r, i) => {
       const pct = slipProb(r);
+      const gm = r.game || matchup(r) || "";
       return `<div class="slip-leg">
         <img src="${escapeHtml(r.headshot || FALLBACK_HEAD)}" alt="" onerror="this.src='${FALLBACK_HEAD}'">
-        <div>
+        <div class="slip-leg-info">
           <div class="player">${escapeHtml(r.player)}</div>
-          <div class="game">${escapeHtml(r.side)} ${slipLine(r) ?? ""} ${escapeHtml(r.stat)}${pct != null ? ` · ${(pct * 100).toFixed(1)}%` : ""}</div>
+          <div class="slip-leg-meta">
+            ${sideTag(r.side)} <span class="line-num">${slipLine(r) ?? ""}</span> <span>${escapeHtml(r.stat)}</span>
+            ${pct != null ? `<span class="gp-price-pill">${(pct * 100).toFixed(1)}%</span>` : ""}
+          </div>
+          ${gm ? `<div class="game" style="margin-top:2px">${escapeHtml(gm)}</div>` : ""}
         </div>
-        <button type="button" class="book-pick" data-slip="${i}">Remove</button>
+        <button type="button" class="slip-leg-rm" data-slip="${i}" title="Remove leg" aria-label="Remove leg">&times;</button>
       </div>`;
-    }).join("");
+    }).join("") : `<div class="line-note" style="grid-column:1/-1;padding:6px 2px">No PrizePicks builder legs yet — click <b>+ slip</b> on any board row or player popup to compute multi-pick cash % combos.</div>`;
   }
+
   const sizes = $("slipSizes");
   if (sizes) {
     sizes.innerHTML = [2, 3, 4, 5, 6].map((n) => {
       const best = slipCombos(n)[0];
-      const mark = !best ? "need legs" : `best ${best.edge >= 0 ? "+" : ""}${best.edge.toFixed(1)}`;
-      return `<button type="button" data-slip-size="${n}" class="${state.slipSize === n ? "on" : ""}">${n}-Pick ${SLIP_PAY[n].label}<small>${mark}</small></button>`;
+      const mark = !best ? "need legs" : `best ${best.edge >= 0 ? "+" : ""}${best.edge.toFixed(1)}%`;
+      return `<button type="button" data-slip-size="${n}" class="${state.slipSize === n ? "on" : ""}">${n}-Pick · ${SLIP_PAY[n].label}<small>${mark}</small></button>`;
     }).join("");
   }
-  const body = $("slipBody");
-  const empty = $("slipEmpty");
+
   const rows = slipCombos(state.slipSize);
+  const bestEdgeOverall = rows[0]?.edge ?? null;
+  const kpis = $("slipKpis");
+  if (kpis) {
+    const corrCount = getDisplayCorrStacks().length;
+    kpis.innerHTML = `
+      <div class="slip-kpi"><span>Stacks</span><b>${corrCount}</b></div>
+      <div class="slip-kpi"><span>PP Legs</span><b>${state.slip.length}</b></div>
+      <div class="slip-kpi"><span>Best ${state.slipSize}P Edge</span><b class="${bestEdgeOverall != null && bestEdgeOverall >= 0 ? "good" : ""}">${bestEdgeOverall == null ? "—" : `${bestEdgeOverall >= 0 ? "+" : ""}${bestEdgeOverall.toFixed(1)}%`}</b></div>
+    `;
+  }
+
   const slipRows = state.slip || [];
   const unresolved = slipRows.filter((r) => !findPpId(r));
   if (unresolved.length && !ppCatalogPending) {
@@ -3279,33 +3677,49 @@ function renderSlip() {
     }))].filter((s) => PP_SHEET_CSV[s] && !ppCatalogDone.has(s));
     if (sportsLeft.length) ensurePpCatalog(slipRows).then(() => renderSlip());
   }
-  if (body) {
-    body.innerHTML = rows.map((c) => {
+
+  const combosWrap = $("slipCombosWrap");
+  if (combosWrap) {
+    combosWrap.innerHTML = rows.map((c, idx) => {
       const gameKeys = c.combo.map((x) => gameKeyOf(x.r)).filter(Boolean);
       const hasSameGame = new Set(gameKeys).size < gameKeys.length;
-      const legs = c.combo.map((x) => `${x.r.player} ${x.r.side} ${slipLine(x.r) ?? ""} ${x.r.stat}`).join("<br>") + (hasSameGame ? `<div class="line-note">same-game legs (correlated)</div>` : "");
       const href = ppShareLink(c.combo.map((x) => x.r));
       const missing = c.combo.filter((x) => !findPpId(x.r)).map((x) => x.r.player);
-      const link = href
-        ? `<a href="${escapeHtml(href)}" target="_blank" rel="noopener">Place bet</a>`
-        : `<span class="line-note">${ppCatalogPending ? "Loading projection id…" : missing.length ? `No projection id: ${escapeHtml(missing.join(", "))}` : "No projection id"}</span>`;
-      const cls = c.edge >= 0 ? "pct good" : "pct bad";
-      return `<tr>
-        <td>${link}</td>
-        <td>${legs}</td>
-        <td>${c.cash.toFixed(1)}%</td>
-        <td>${(c.pay.be * 100).toFixed(1)}%</td>
-        <td><span class="${cls}">${c.edge >= 0 ? "+" : ""}${c.edge.toFixed(1)}</span></td>
-        <td>${c.pay.label}</td>
-      </tr>`;
+      const cta = href
+        ? `<a class="slip-cta" href="${escapeHtml(href)}" target="_blank" rel="noopener">Place ${state.slipSize}-Pick on PrizePicks →</a>`
+        : `<span class="line-note">${ppCatalogPending ? "Loading projection id…" : missing.length ? `Missing projection id: ${escapeHtml(missing.join(", "))}` : "No projection id"}</span>`;
+      const cls = c.edge >= 0 ? "good" : "bad";
+      const legsHtml = c.combo.map((x) => `<div class="slip-combo-leg">
+        <div><b>${escapeHtml(x.r.player)}</b> ${sideTag(x.r.side)} <span class="line-num">${slipLine(x.r) ?? ""}</span> ${escapeHtml(x.r.stat)}</div>
+        <span class="gp-price-pill">${(x.p * 100).toFixed(1)}%</span>
+      </div>`).join("");
+      return `<article class="slip-combo-card ${c.edge >= 0 ? "ev-pos" : ""}">
+        <div class="slip-combo-head">
+          <div class="slip-combo-badges">
+            <span class="corr-badge-plat">#${idx + 1} · ${state.slipSize}-Pick ${c.pay.label}</span>
+            ${hasSameGame ? `<span class="corr-badge-game">Same-Game Correlated</span>` : ""}
+          </div>
+          <span class="pct ${cls}">${c.edge >= 0 ? "+" : ""}${c.edge.toFixed(1)}%</span>
+        </div>
+        <div class="slip-combo-legs">${legsHtml}</div>
+        <div class="slip-metrics">
+          <div><span>Cash %</span><b>${c.cash.toFixed(1)}%</b></div>
+          <div><span>Break-Even</span><b>${(c.pay.be * 100).toFixed(1)}%</b></div>
+          <div><span>Edge</span><b class="${cls}">${c.edge >= 0 ? "+" : ""}${c.edge.toFixed(1)}%</b></div>
+          <div><span>Payout</span><b>${c.pay.label}</b></div>
+        </div>
+        <div class="slip-combo-foot">${cta}</div>
+      </article>`;
     }).join("");
   }
+
+  const empty = $("slipEmpty");
   if (empty) {
     const need = state.slipSize - state.slip.length;
     const quiet = state.slip.filter((r) => slipProb(r) == null).map((r) => r.player);
     empty.style.display = rows.length ? "none" : "block";
     empty.textContent = state.slip.length < 2
-      ? "Add at least 2 props with + slip."
+      ? "Add at least 2 PrizePicks props with + slip to generate ranked combos."
       : need > 0
         ? `Add ${need} more leg${need === 1 ? "" : "s"} for a ${state.slipSize}-pick.`
         : quiet.length
@@ -3853,6 +4267,54 @@ function previewBest(rows) {
   });
 }
 
+function gpCollapsible(id, title, countLabel, bodyHtml, opts) {
+  const isOpen = !(state.gpCollapsed && state.gpCollapsed.has(id)) && (opts?.defaultOpen !== false);
+  const extra = opts?.extraClass ? ` ${opts.extraClass}` : "";
+  const styleAttr = opts?.style ? ` style="${opts.style}"` : "";
+  return `<details class="preview-card gp-collapse${extra}" data-gp-sec="${escapeHtml(id)}"${isOpen ? " open" : ""}${styleAttr}>
+    <summary class="gp-collapse-sum">
+      <div class="gp-collapse-title">
+        <h3>${title}</h3>
+        ${countLabel ? `<span class="gp-count-pill">${countLabel}</span>` : ""}
+      </div>
+      <span class="gp-chev" aria-hidden="true">▾</span>
+    </summary>
+    <div class="gp-collapse-body">${bodyHtml}</div>
+  </details>`;
+}
+
+function gpLegFromRow(r, info) {
+  const bookKey = info?.bookKey || "board";
+  const bm = BOOK_BY_KEY[bookKey];
+  const book = info?.book || bm?.name || (bookKey === "board" ? "Board" : bookKey);
+  const line = info?.line ?? r.line;
+  const side = info?.side || r.side || "Over";
+  const when = r.commence_time || r.when || "";
+  const selKey = `${normName(r.player)}|${normName(r.stat)}|${String(side).toLowerCase()}|${line}|${bookKey}`;
+  return {
+    selKey,
+    player: r.player || "",
+    stat: r.stat || "",
+    side,
+    line,
+    bookKey,
+    book,
+    price: info?.price ?? null,
+    edge: info?.edge != null ? +Number(info.edge).toFixed(1) : null,
+    sport: r.sport || "",
+    game: matchup(r) || r.game || "",
+    gameKey: gameKeyOf(r) || state.previewGame || "",
+    when,
+    startMs: betStartMs({ when }),
+    slateDate: ctDateKey(when || new Date()),
+    headshot: r.headshot || "",
+    event_id: r.event_id || "",
+    market: r.market || "",
+    pp_id: typeof ppId === "function" ? ppId(r) : "",
+    pct_to_hit: r.pct_to_hit ?? null,
+  };
+}
+
 function previewAligned(rows) {
   const sport = sportOf((rows || []).find((r) => sportOf(r)) || {});
   if (sport !== "NBA") return "";
@@ -3907,14 +4369,14 @@ function previewAligned(rows) {
     .sort((a, b) => (b.sig.perfect ? 1 : 0) - (a.sig.perfect ? 1 : 0) || b.sig.hits - a.sig.hits || b.sig.edge - a.sig.edge)
     .slice(0, 10);
 
-  return `<div class="preview-card gp-aligned-card">
-    <div class="gp-aligned-head">
-      <h3>★ All Signals Agree · Edge + Last 5 + Projections</h3>
-      <span class="gp-count-pill">${hits.length} aligned</span>
-    </div>
-    <div class="corr-why">Plays in this game where +EV Edge is positive, the player hit at least 4 of their Last 5 games on this line, and Projections agree with the bet side.</div>
-    ${hits.length ? `<div class="gp-aligned-list">${hits.map(({ r, sig, src }) => `<div class="gp-aligned-row ${sig.perfect ? "perfect" : ""}">
+  const bodyHtml = `<div class="corr-why">Plays in this game where +EV Edge is positive, the player hit at least 4 of their Last 5 games on this line, and Projections agree with the bet side.</div>
+    ${hits.length ? `<div class="gp-aligned-list">${hits.map(({ r, sig, src }) => {
+      const bKey = src === "PP Std" ? "prizepicks" : src === "UD Std" ? "underdog" : "board";
+      const leg = gpLegFromRow(r, { line: sig.line, side: sig.side, bookKey: bKey, book: src, edge: sig.edge });
+      const sel = state.gpSelected.has(leg.selKey);
+      return `<div class="gp-aligned-row ${sig.perfect ? "perfect" : ""} ${sel ? "is-selected" : ""}">
       <div class="gp-aligned-left">
+        <button type="button" class="gp-sel-btn ${sel ? "on" : ""}" data-gp-sel="${encodeURIComponent(JSON.stringify(leg))}" title="Select for correlated stack" aria-label="Select ${escapeHtml(r.player)}">&#10003;</button>
         ${headshotTag(r.headshot)}
         <button type="button" class="player-btn" data-player="${escapeHtml(r.player)}" data-eid="${escapeHtml(r.event_id || "")}" data-market="${escapeHtml(r.market || "")}" data-side="${escapeHtml(sig.side)}" data-line="${escapeHtml(String(sig.line))}">${escapeHtml(r.player)}</button>
         ${sideTag(sig.side)} <span class="line-num">${sig.line}</span> <span>${escapeHtml(r.stat)}</span>
@@ -3925,8 +4387,9 @@ function previewAligned(rows) {
         <span class="gp-pill l5 ${sig.perfect ? "perfect" : ""}">L5 ${sig.hits}/${sig.graded}</span>
         <span class="gp-pill proj">Proj ${sig.proj.toFixed(1)} vs ${sig.line}</span>
       </div>
-    </div>`).join("")}</div>` : `<div class="muted" style="margin-top:8px">No plays in this game have +EV Edge, Last 5 (4/5+), and Projections all agreeing right now.</div>`}
-  </div>`;
+    </div>`;
+    }).join("")}</div>` : `<div class="muted" style="margin-top:8px">No plays in this game have +EV Edge, Last 5 (4/5+), and Projections all agreeing right now.</div>`}`;
+  return gpCollapsible("aligned", "★ All Signals Agree · Edge + Last 5 + Projections", `${hits.length} aligned`, bodyHtml, { extraClass: "gp-aligned-card" });
 }
 
 function previewBestMarkets(rows) {
@@ -4021,9 +4484,13 @@ function previewBestMarkets(rows) {
 
   const renderRow = (x) => {
     const bm = BOOK_BY_KEY[x.book];
-    const bBadge = bm ? bookMark(bm, "sm") : `<span class="gp-pill src">${escapeHtml(String(x.book || "").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()))}</span>`;
-    return `<div class="gp-market-row">
+    const bLabel = bm ? bm.name : String(x.book || "").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+    const bBadge = bm ? bookMark(bm, "sm") : `<span class="gp-pill src">${escapeHtml(bLabel)}</span>`;
+    const leg = gpLegFromRow(x.r, { line: x.line, side: x.r.side, bookKey: x.book, book: bLabel, price: x.priceTxt || null, edge: x.edge });
+    const sel = state.gpSelected.has(leg.selKey);
+    return `<div class="gp-market-row ${sel ? "is-selected" : ""}">
       <div class="gp-market-left">
+        <button type="button" class="gp-sel-btn ${sel ? "on" : ""}" data-gp-sel="${encodeURIComponent(JSON.stringify(leg))}" title="Select for correlated stack" aria-label="Select ${escapeHtml(x.r.player)}">&#10003;</button>
         ${bBadge}
         <button type="button" class="player-btn" data-player="${escapeHtml(x.r.player)}" data-eid="${escapeHtml(x.r.event_id || "")}" data-market="${escapeHtml(x.r.market || "")}" data-side="${escapeHtml(x.r.side)}" data-line="${escapeHtml(String(x.line ?? ""))}">${escapeHtml(x.r.player)}</button>
         ${sideTag(x.r.side)} <span class="line-num">${x.line ?? ""}</span> <span>${escapeHtml(x.r.stat)}</span>
@@ -4033,6 +4500,20 @@ function previewBestMarkets(rows) {
         <span class="${edgeClass(x.edge)}">+${x.edge.toFixed(1)}</span>
       </div>
     </div>`;
+  };
+
+  const quickStackChips = (items) => {
+    const byBook = new Map();
+    items.forEach((x) => {
+      const bm = BOOK_BY_KEY[x.book];
+      const bLabel = bm ? bm.name : String(x.book || "").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+      const leg = gpLegFromRow(x.r, { line: x.line, side: x.r.side, bookKey: x.book, book: bLabel, price: x.priceTxt || null, edge: x.edge });
+      if (!byBook.has(x.book)) byBook.set(x.book, { label: bLabel, legs: [] });
+      byBook.get(x.book).legs.push(leg);
+    });
+    const chips = [...byBook.values()].filter((g) => g.legs.length >= 2);
+    if (!chips.length) return "";
+    return `<div class="gp-quick-stack-row">${chips.map((g) => `<button type="button" class="gp-quick-stack" data-gp-stack-group="${encodeURIComponent(JSON.stringify({ platform: g.label, legs: g.legs }))}">⚡ Stack ${escapeHtml(g.label)} (${g.legs.length})</button>`).join("")}</div>`;
   };
 
   const renderArb = ({ p, tag }) => {
@@ -4054,30 +4535,30 @@ function previewBestMarkets(rows) {
     </div>`;
   };
 
-  return `<div class="preview-card gp-markets-wrap">
-    <div class="gp-markets-title">
-      <h3>Best bets for this game</h3>
-      <span class="muted" style="font-size:12px">Top +EV edges across DFS, Exchanges, Traditional books &amp; Arbitrage</span>
-    </div>
+  const totalFound = bestDfs.length + bestEx.length + bestTrad.length + bestArb.length;
+  const bodyHtml = `<div class="corr-why" style="margin-bottom:10px">Top +EV edges across DFS, Exchanges, Traditional books &amp; Arbitrage. Check any plays or tap <b>⚡ Stack</b> to add correlated legs to Bet Slips &amp; My Bets.</div>
     <div class="gp-markets-grid">
       <div class="gp-market-box">
         <div class="gp-market-head"><h4>Best DFS</h4><span class="gp-count-pill">${bestDfs.length}</span></div>
+        ${quickStackChips(bestDfs)}
         ${bestDfs.length ? bestDfs.map(renderRow).join("") : `<div class="muted">No +EV DFS plays for this game right now.</div>`}
       </div>
       <div class="gp-market-box">
         <div class="gp-market-head"><h4>Best Exchange</h4><span class="gp-count-pill">${bestEx.length}</span></div>
+        ${quickStackChips(bestEx)}
         ${bestEx.length ? bestEx.map(renderRow).join("") : `<div class="muted">No +EV Exchange plays for this game right now.</div>`}
       </div>
       <div class="gp-market-box">
         <div class="gp-market-head"><h4>Best Traditional</h4><span class="gp-count-pill">${bestTrad.length}</span></div>
+        ${quickStackChips(bestTrad)}
         ${bestTrad.length ? bestTrad.map(renderRow).join("") : `<div class="muted">No +EV Traditional book plays for this game right now.</div>`}
       </div>
       <div class="gp-market-box">
         <div class="gp-market-head"><h4>Best Arb</h4><span class="gp-count-pill">${bestArb.length}</span></div>
         ${bestArb.length ? bestArb.map(renderArb).join("") : `<div class="muted">No arbs for this game right now.</div>`}
       </div>
-    </div>
-  </div>`;
+    </div>`;
+  return gpCollapsible("best-markets", "Best bets for this game", `${totalFound} plays`, bodyHtml, { extraClass: "gp-markets-wrap" });
 }
 
 function rowTeam(r) {
@@ -4395,9 +4876,7 @@ function previewGameMarkets(sample) {
       r.kw = "total";
     }
   });
-  const marketsHtml = rows.length ? `<div class="preview-card">
-    <h3>Game markets · best book</h3>
-    <div class="gm-board">
+  const marketsHtml = rows.length ? gpCollapsible("game-markets", "Game markets · best book", `${rows.length} markets`, `<div class="gm-board">
       ${rows.map((r) => {
         let hotA = r.leanA === true;
         let hotB = r.leanA === false;
@@ -4416,8 +4895,7 @@ function previewGameMarkets(sample) {
         </div>`;
       }).join("")}
     </div>
-    <div class="corr-why">${hasBooks ? "Each market is a column. Left / right inside it are the two sides. Green = lean." : "Run Update NFL Props so per-book game odds are written into the JSON."}</div>
-  </div>` : "";
+    <div class="corr-why">${hasBooks ? "Each market is a column. Left / right inside it are the two sides. Green = lean." : "Run Update NFL Props so per-book game odds are written into the JSON."}</div>`) : "";
   return marketsHtml + previewKalshi(sample);
 }
 
@@ -4651,21 +5129,25 @@ function previewKalshi(sample) {
   const propPool = allProps.reduce((s, m) => s + (m.dollar || 0), 0);
   const who = escapeHtml(matchup(sample) || gameKeyOf(sample) || "this game");
   const propHtml = props.length
-    ? `<div style="margin-top:10px"><b>Player props on Kalshi · Over / Yes</b>
-      <div class="corr-why">${who} only · ${allProps.length} matched</div>
-      <table class="popup-table">
-        <thead><tr><th>Over bet</th><th>Yes ¢</th><th>American</th><th>$ traded</th><th>% of game prop $</th><th>Action</th></tr></thead>
-        <tbody>${props.map((m) => `<tr>
-        <td>${formatKalshiProp(m, "Over")}</td>
-        <td>${m.implied != null ? m.implied + "¢" : ""}</td>
-        <td>${american(centsToAmerican(m.implied))}</td>
-        <td>${moneyShort(m.dollar) || "—"}</td>
-        <td>${volShare(m.dollar, propPool) != null ? volShare(m.dollar, propPool) + "%" : "—"}</td>
-        <td class="corr-why">${escapeHtml(kalshiActionNote(m, best, sample) || "—")}</td>
-      </tr>`).join("")}</tbody></table>
-      <div class="corr-why">Only players on this roster. Each row is the Over (Yes).</div></div>`
+    ? `<details class="gp-sub-collapse" data-gp-sec="kalshi-props"${state.gpCollapsed?.has("kalshi-props") ? "" : " open"}>
+      <summary><span>Player props on Kalshi · Over / Yes <span class="gp-count-pill" style="margin-left:6px">${allProps.length} matched</span></span><span class="gp-chev" aria-hidden="true">▾</span></summary>
+      <div class="gp-sub-body">
+        <div class="corr-why">${who} only · ${allProps.length} matched</div>
+        <table class="popup-table">
+          <thead><tr><th>Over bet</th><th>Yes ¢</th><th>American</th><th>$ traded</th><th>% of game prop $</th><th>Action</th></tr></thead>
+          <tbody>${props.map((m) => `<tr>
+          <td>${formatKalshiProp(m, "Over")}</td>
+          <td>${m.implied != null ? m.implied + "¢" : ""}</td>
+          <td>${american(centsToAmerican(m.implied))}</td>
+          <td>${moneyShort(m.dollar) || "—"}</td>
+          <td>${volShare(m.dollar, propPool) != null ? volShare(m.dollar, propPool) + "%" : "—"}</td>
+          <td class="corr-why">${escapeHtml(kalshiActionNote(m, best, sample) || "—")}</td>
+        </tr>`).join("")}</tbody></table>
+        <div class="corr-why">Only players on this roster. Each row is the Over (Yes).</div>
+      </div>
+    </details>`
     : "";
-  return `<div class="preview-card" style="margin-top:10px"><h3>Kalshi volume</h3>${table}${propHtml}</div>`;
+  return gpCollapsible("kalshi-volume", "Kalshi volume", `${rows.length + allProps.length} markets`, `${table}${propHtml}`, { style: "margin-top:10px" });
 }
 
 function nbaTeam(name) {
@@ -5755,6 +6237,20 @@ async function ensureRecords(sport) {
   if (state.section === "preview") renderPreview();
 }
 
+function updateGpStackBar() {
+  const bar = $("gpStackBar");
+  const info = $("gpStackInfo");
+  if (!bar || !info) return;
+  const legs = [...(state.gpSelected?.values() || [])];
+  bar.hidden = legs.length === 0;
+  if (!legs.length) return;
+  const books = [...new Set(legs.map((l) => l.book).filter(Boolean))];
+  const plat = books.length === 1 ? books[0] : `${books.length} books`;
+  const games = [...new Set(legs.map((l) => l.game).filter(Boolean))];
+  const gm = games.length === 1 ? games[0] : `${games.length} games`;
+  info.innerHTML = `<span class="gp-stack-count">${legs.length} selected</span> <b>${escapeHtml(plat)}</b> <span class="muted">· ${escapeHtml(gm)}</span>`;
+}
+
 function renderPreview() {
   const wrap = $("previewWrap");
   if (!wrap) return;
@@ -5819,47 +6315,49 @@ function renderPreview() {
       <div class="script">${venueIcon(wxRow)} ${escapeHtml(loc)}${wx ? ` · ${weatherIcon(wxRow)} ${escapeHtml(wx)}` : ""}</div>
       <div class="preview-lines">${lineBits || `<span class="muted">No consensus game line yet</span>`}</div>
     </div>
+    ${previewGameMarkets(sample)}
     ${previewAligned(rows)}
     ${previewBestMarkets(rows)}
-    ${previewGameMarkets(sample)}
     ${previewNba(sample)}
     ${previewHotCold(rows)}
     ${previewAction(sample, best)}
     <div class="preview-grid">
-      <div class="preview-card">
-        <h3>Best props</h3>
-        <div class="corr-why" style="margin:-4px 0 6px">PrizePicks standard lines only.</div>
-        ${best.length ? best.map(({ r, edge, hp, line }) => `<div class="preview-prop">
-          <div class="player-row">${headshotTag(r.headshot)}<button type="button" class="player-btn" data-player="${escapeHtml(r.player)}" data-eid="${escapeHtml(r.event_id || "")}" data-market="${escapeHtml(r.market || "")}" data-side="${escapeHtml(r.side)}" data-line="${escapeHtml(String(line ?? r.line ?? ""))}">${escapeHtml(r.player)}</button>
+      ${gpCollapsible("best-props", "Best props", `${best.length} PP std`, `<div class="corr-why" style="margin:-4px 0 6px">PrizePicks standard lines only. Check plays to stack into a correlated slip.</div>
+        ${best.length ? best.map(({ r, edge, hp, line }) => {
+          const leg = gpLegFromRow(r, { line: line ?? r.line, side: r.side, bookKey: "prizepicks", book: "PrizePicks", edge });
+          const sel = state.gpSelected.has(leg.selKey);
+          return `<div class="preview-prop ${sel ? "is-selected" : ""}">
+          <div class="player-row">
+            <button type="button" class="gp-sel-btn ${sel ? "on" : ""}" data-gp-sel="${encodeURIComponent(JSON.stringify(leg))}" title="Select for correlated stack" aria-label="Select ${escapeHtml(r.player)}">&#10003;</button>
+            ${headshotTag(r.headshot)}<button type="button" class="player-btn" data-player="${escapeHtml(r.player)}" data-eid="${escapeHtml(r.event_id || "")}" data-market="${escapeHtml(r.market || "")}" data-side="${escapeHtml(r.side)}" data-line="${escapeHtml(String(line ?? r.line ?? ""))}">${escapeHtml(r.player)}</button>
             ${sideTag(r.side)} <span class="line-num">${line ?? r.line ?? ""}</span> ${escapeHtml(r.stat)}</div>
           <span class="${edgeClass(edge)}">${edge == null ? (hp != null ? hp.toFixed(1) + "%" : "—") : `${edge > 0 ? "+" : ""}${edge.toFixed(1)}`}</span>
-        </div>`).join("") : `<div class="muted">No standard PP props with a hit rate yet.</div>`}
-      </div>
-      <div class="preview-card">
-        <h3>Correlated ideas</h3>
-        ${corr.length ? corr.map((p) => `<div class="preview-corr">
+        </div>`;
+        }).join("") : `<div class="muted">No standard PP props with a hit rate yet.</div>`}`)}
+      ${gpCollapsible("correlated-ideas", "Correlated ideas", `${corr.length} pairs`, `${corr.length ? corr.map((p) => `<div class="preview-corr">
           <div>
             <button type="button" class="player-btn" data-player="${escapeHtml(p.a.player)}" data-eid="${escapeHtml(p.a.event_id || "")}" data-market="${escapeHtml(p.a.market || "")}" data-side="${escapeHtml(p.a.side)}">${escapeHtml(p.a.player)} ${escapeHtml(p.a.side)} ${p.a.line ?? ""} ${escapeHtml(p.a.stat)}</button>
             <div class="corr-why">+ ${escapeHtml(p.b.player)} ${escapeHtml(p.b.side)} ${p.b.line ?? ""} ${escapeHtml(p.b.stat)}</div>
             <div class="corr-why">${escapeHtml(p.why)}</div>
           </div>
-        </div>`).join("") : `<div class="muted">Not enough overlapping stats to build stacks yet.</div>`}
-      </div>
+        </div>`).join("") : `<div class="muted">Not enough overlapping stats to build stacks yet.</div>`}`)}
     </div>
     ${previewUsage(sample)}
     <div class="preview-grid">
-      ${sportOf(sample) === "NBA" ? "" : `<div class="preview-card">
-        <h3>Injuries / availability <span class="muted" style="font-weight:400;font-size:12px">${escapeHtml(intelStamp())}</span></h3>
-        ${inj.length ? inj.map(injuryItem).join("") : `<div class="muted">${sample.sport === "NFL" || !sample.sport ? "No matching injury rows." : "Injury feed is NFL-only right now."}</div>`}
-      </div>`}
-      <div class="preview-card">
-        <h3>News</h3>
-        ${news.length ? news.map((n) => `<div class="preview-prop">
+      ${sportOf(sample) === "NBA" ? "" : gpCollapsible("injuries", `Injuries / availability <span class="muted" style="font-weight:400;font-size:12px">${escapeHtml(intelStamp())}</span>`, `${inj.length}`, `${inj.length ? inj.map(injuryItem).join("") : `<div class="muted">${sample.sport === "NFL" || !sample.sport ? "No matching injury rows." : "Injury feed is NFL-only right now."}</div>`}`)}
+      ${gpCollapsible("news", "News", `${news.length}`, `${news.length ? news.map((n) => `<div class="preview-prop">
           <div><a class="player-btn" href="${escapeHtml(n.url || "#")}" target="_blank" rel="noopener">${escapeHtml(n.headline || "")}</a>
           <div class="corr-why">${escapeHtml(n.source || "")} · ${escapeHtml(n.published || "")}</div></div>
-        </div>`).join("") : `<div class="muted">${sportOf(sample) === "NBA" && !state.nbaIntel ? "No NBA headlines loaded." : "No tagged headlines for this matchup."}</div>`}
+        </div>`).join("") : `<div class="muted">${sportOf(sample) === "NBA" && !state.nbaIntel ? "No NBA headlines loaded." : "No tagged headlines for this matchup."}</div>`}`)}
+    </div>
+    <div class="gp-stack-bar" id="gpStackBar"${state.gpSelected.size ? "" : " hidden"}>
+      <div class="gp-stack-info" id="gpStackInfo"></div>
+      <div class="gp-stack-actions">
+        <button type="button" class="gp-stack-submit" id="gpStackAddBtn">Add to Correlated Slip →</button>
+        <button type="button" class="gp-stack-clear" id="gpStackClearBtn">Clear selection</button>
       </div>
     </div>`;
+  updateGpStackBar();
   $("count").textContent = `${shown.length} games · ${rows.length} props`;
   $("updated").textContent = `Updated ${fmtFreshness(state.data?.updated)} · BE ${breakEven()}%`;
 }
@@ -6100,6 +6598,8 @@ function pickFromRow(row, offer) {
     sport: row.sport || "",
     game: matchup(row),
     when: row.commence_time || "",
+    startMs: betStartMs({ when: row.commence_time || "" }),
+    slateDate: ctDateKey(row.commence_time || new Date()),
     headshot: row.headshot || "",
     event_id: row.event_id || "",
     market: row.market || "",
@@ -6187,6 +6687,9 @@ function likeButton(pick, kind, label) {
 
 function renderBets() {
   updateBetsTab();
+  renderPrunedNotes();
+  const corrWrap = $("betsCorrWrap");
+  if (corrWrap) corrWrap.innerHTML = renderCorrStacksHtml();
   const grid = $("betsGrid");
   const empty = $("betsEmpty");
   const picks = state.picks || [];
@@ -8502,8 +9005,12 @@ document.addEventListener("click", (e) => {
   }
   if (e.target.closest("#slipClear")) {
     state.slip = [];
+    state.corrStacks = [];
+    saveSlip();
+    saveCorrStacks();
     renderSlip();
-    toast("Slip cleared");
+    renderBets();
+    toast("Bet Slips cleared");
   }
 });
 $("popup")?.addEventListener("click", (e) => {
@@ -8883,14 +9390,22 @@ async function loadData() {
         props: boards.flatMap((b) => b.kalshi?.props || []),
       },
     };
-    setLoader("Adding fantasy score lines…");
-    state.data.props = await injectFantasyFromSheet(state.data.props || []);
-    if (gen !== loadGen) return;
+    bootMark("slate");
     state.liveProps = (state.data.props || []).filter((r) => !hasStarted(r.commence_time));
     restoreSlip();
+    pruneExpiredBets({ useActiveGames: true });
+    bootMark("edges");
     state.uiReady = false;
-    setLoader("Building the board…");
+    setLoader("Syncing game logs & projections…");
     render(true);
+    bootMark("sync");
+    // Enrich with Fantasy Score & PP standard line sheets asynchronously so initial boot never stalls
+    injectFantasyFromSheet(state.data.props || []).then((enriched) => {
+      if (gen !== loadGen || !Array.isArray(enriched)) return;
+      state.data.props = enriched;
+      state.liveProps = (state.data.props || []).filter((r) => !hasStarted(r.commence_time));
+      render(true);
+    }).catch(() => {});
   } catch (err) {
     if (gen !== loadGen) return;
     $("updated").textContent = "Could not load props JSON";
@@ -8900,7 +9415,8 @@ async function loadData() {
   } finally {
     if (gen === loadGen) {
       clearInterval(lineTimer);
-      hideLoader();
+      if (!bootState.done) bootFinish();
+      else hideLoader();
     }
   }
 }
@@ -8927,10 +9443,71 @@ document.addEventListener("click", (e) => {
   }
   if (e.target.closest("#betsClear")) {
     state.picks = [];
+    state.slip = [];
+    state.corrStacks = [];
     savePicks();
+    saveSlip();
+    saveCorrStacks();
     updateBetsTab();
+    updateSlipTab();
     renderBets();
-    toast("My Bets cleared");
+    renderSlip();
+    toast("My Bets & Bet Slips cleared");
+  }
+  const rmStack = e.target.closest("[data-rm-stack]");
+  if (rmStack) {
+    const sid = rmStack.dataset.rmStack;
+    state.corrStacks = (state.corrStacks || []).filter((s) => s.id !== sid);
+    saveCorrStacks();
+    updateSlipTab();
+    renderSlip();
+    renderBets();
+    toast("Correlated stack removed");
+    return;
+  }
+  if (e.target.closest("[data-dismiss-pruned]")) {
+    state.autoPrunedCount = 0;
+    renderPrunedNotes();
+    return;
+  }
+  const selBtn = e.target.closest("[data-gp-sel]");
+  if (selBtn) {
+    try {
+      const leg = JSON.parse(decodeURIComponent(selBtn.getAttribute("data-gp-sel") || ""));
+      if (leg && leg.selKey) {
+        if (state.gpSelected.has(leg.selKey)) state.gpSelected.delete(leg.selKey);
+        else state.gpSelected.set(leg.selKey, leg);
+        const on = state.gpSelected.has(leg.selKey);
+        selBtn.classList.toggle("on", on);
+        selBtn.closest(".gp-market-row, .gp-aligned-row, .preview-prop")?.classList.toggle("is-selected", on);
+        updateGpStackBar();
+      }
+    } catch (_) {}
+    return;
+  }
+  const quickStack = e.target.closest("[data-gp-stack-group]");
+  if (quickStack) {
+    try {
+      const payload = JSON.parse(decodeURIComponent(quickStack.getAttribute("data-gp-stack-group") || ""));
+      if (payload?.legs?.length) {
+        createCorrelatedStackFromLegs(payload.legs, { platform: payload.platform });
+      }
+    } catch (_) {}
+    return;
+  }
+  if (e.target.closest("#gpStackAddBtn")) {
+    const legs = [...state.gpSelected.values()];
+    if (legs.length) {
+      createCorrelatedStackFromLegs(legs);
+      state.gpSelected.clear();
+      renderPreview();
+    }
+    return;
+  }
+  if (e.target.closest("#gpStackClearBtn")) {
+    state.gpSelected.clear();
+    renderPreview();
+    return;
   }
 });
 
@@ -8983,6 +9560,225 @@ $("logsWrap")?.querySelectorAll("th[data-lsort]").forEach((th) => {
   });
 });
 
+document.addEventListener("toggle", (e) => {
+  const det = e.target;
+  if (!det || det.tagName !== "DETAILS" || !det.dataset?.gpSec) return;
+  if (det.open) state.gpCollapsed.delete(det.dataset.gpSec);
+  else state.gpCollapsed.add(det.dataset.gpSec);
+}, true);
+
+// ---- Launch loading screen + 2-step setup prompt (Market -> Book) ----
+const bootState = {
+  started: Date.now(),
+  done: false,
+  pct: 8,
+  promptShown: false,
+  step: 1,
+  market: "",
+};
+const BOOT_MAX_MS = 10500;
+const BOOT_MIN_MS = 700;
+
+const SETUP_MARKETS = [
+  { key: "dfs", title: "DFS", badge: "Pick'em", desc: "PrizePicks, Underdog, Pick6, Dabble, Betr & +EV", cls: "dfs" },
+  { key: "exchanges", title: "Exchanges", badge: "Peer-to-Peer", desc: "ProphetX, Novig, Kalshi & Polymarket edges", cls: "ex" },
+  { key: "books", title: "Traditional", badge: "Sportsbooks", desc: "Best Price across sportsbooks & Arbitrage", cls: "trad" },
+];
+
+const SETUP_BOOKS = {
+  dfs: [
+    { view: "pp", name: "PrizePicks", desc: "Standard, Demon, Goblin & Alternate lines" },
+    { view: "ud", name: "Underdog", desc: "Underdog Pick'em lines & break-evens" },
+    { view: "pick6", name: "Pick6", desc: "DraftKings Pick6 lines & edges" },
+    { view: "dabble", name: "Dabble", desc: "Priced lines vs. traditional book fair" },
+    { view: "betr", name: "Betr", desc: "Priced lines vs. traditional book fair" },
+    { view: "ev", name: "+EV Board", desc: "Top +EV props ranked across all DFS apps" },
+    { view: "all", name: "All Props", desc: "Complete prop board across every book" },
+    { view: "middles", name: "Middles", desc: "Over/Under line gaps across books" },
+  ],
+  exchanges: [
+    { view: "prophetx", name: "ProphetX", desc: "Fair-value edge net of 2% win fee" },
+    { view: "novig", name: "Novig", desc: "Fair-value edge net of 1% win fee" },
+    { view: "kalshi", name: "Kalshi", desc: "Prediction market edges & volume" },
+    { view: "polymarket", name: "Polymarket", desc: "Polymarket prop prices vs. fair odds" },
+  ],
+  books: [
+    { view: "books", name: "Best Price", desc: "Best sportsbook line & +EV edge" },
+    { view: "arb", name: "Arbitrage", desc: "Guaranteed profit arbs across books & DFS" },
+  ],
+};
+
+function bootPct(n) {
+  bootState.pct = Math.max(bootState.pct, Math.min(100, n));
+  const fill = $("bootFill");
+  const pct = $("bootPct");
+  if (fill) fill.style.width = bootState.pct + "%";
+  if (pct) pct.textContent = Math.round(bootState.pct) + "%";
+}
+
+function bootStep(key, st) {
+  const li = document.querySelector('#bootSteps li[data-step="' + key + '"]');
+  if (!li) return;
+  li.classList.remove("active", "done");
+  if (st) li.classList.add(st);
+}
+
+function bootMark(stage) {
+  if (bootState.done) return;
+  if (stage === "slate") {
+    bootStep("slate", "done");
+    bootStep("edges", "active");
+    setLoader("Calculating +EV edges & fair odds…");
+    bootPct(42);
+  } else if (stage === "edges") {
+    bootStep("slate", "done");
+    bootStep("edges", "done");
+    bootStep("sync", "active");
+    setLoader("Syncing game logs & projections…");
+    bootPct(76);
+  } else if (stage === "sync") {
+    bootStep("slate", "done");
+    bootStep("edges", "done");
+    bootStep("sync", "done");
+    bootStep("ready", "active");
+    setLoader("Preparing dashboard…");
+    bootPct(94);
+  }
+}
+
+function bootFinish() {
+  if (bootState.done) return;
+  bootState.done = true;
+  const wait = Math.max(0, BOOT_MIN_MS - (Date.now() - bootState.started));
+  setTimeout(() => {
+    ["slate", "edges", "sync", "ready"].forEach((k) => bootStep(k, "done"));
+    setLoader("Ready");
+    bootPct(100);
+    setTimeout(() => {
+      hideLoader();
+      document.body.classList.remove("boot-active");
+      setupOpen();
+    }, 220);
+  }, wait);
+}
+
+function setupRender() {
+  const body = $("setupBody");
+  const title = $("setupTitle");
+  const lead = $("setupLead");
+  const back = $("setupBack");
+  if (!body) return;
+  const s1 = document.querySelector('#setupSteps .setup-step[data-setup-step="1"]');
+  const s2 = document.querySelector('#setupSteps .setup-step[data-setup-step="2"]');
+  if (bootState.step === 1) {
+    if (s1) { s1.classList.add("on"); s1.classList.remove("done"); s1.disabled = false; }
+    if (s2) { s2.classList.remove("on", "done"); s2.disabled = true; }
+    if (back) back.hidden = true;
+    if (title) title.textContent = "Choose your market";
+    if (lead) lead.textContent = "Pick where you want to shop for +EV edges today, then choose your book.";
+    body.innerHTML = `<div class="setup-grid-3">${SETUP_MARKETS.map((m) => `<button type="button" class="setup-choice ${m.cls}" data-setup-market="${m.key}">
+      <span class="setup-badge">${escapeHtml(m.badge)}</span>
+      <b>${escapeHtml(m.title)}</b>
+      <small>${escapeHtml(m.desc)}</small>
+    </button>`).join("")}</div>`;
+  } else {
+    const mInfo = SETUP_MARKETS.find((m) => m.key === bootState.market) || SETUP_MARKETS[0];
+    const books = SETUP_BOOKS[mInfo.key] || SETUP_BOOKS.dfs;
+    if (s1) { s1.classList.remove("on"); s1.classList.add("done"); s1.disabled = false; }
+    if (s2) { s2.classList.add("on"); s2.classList.remove("done"); s2.disabled = false; }
+    if (back) back.hidden = false;
+    if (title) title.textContent = `Choose your ${mInfo.title} book`;
+    if (lead) lead.textContent = `Select a ${mInfo.title} view to jump straight into live +EV plays.`;
+    body.innerHTML = `<div class="setup-books">${books.map((b) => `<button type="button" class="setup-book" data-setup-view="${b.view}" data-setup-group="${mInfo.key}">
+      <div class="setup-book-main">
+        <b>${escapeHtml(b.name)}</b>
+        <small>${escapeHtml(b.desc)}</small>
+      </div>
+      <span class="setup-book-arrow" aria-hidden="true">→</span>
+    </button>`).join("")}</div>`;
+  }
+}
+
+function setupOpen() {
+  if (bootState.promptShown) return;
+  bootState.promptShown = true;
+  const ov = $("setupPrompt");
+  if (!ov) return;
+  bootState.step = 1;
+  bootState.market = "";
+  setupRender();
+  ov.hidden = false;
+  requestAnimationFrame(() => ov.classList.add("setup-in"));
+}
+
+function setupClose() {
+  const ov = $("setupPrompt");
+  if (!ov || ov.hidden) return;
+  ov.classList.remove("setup-in");
+  setTimeout(() => { ov.hidden = true; }, 260);
+}
+
+function setupSelectBook(group, view) {
+  state.section = "props";
+  if ($("section")) $("section").value = "props";
+  state.groupView[group] = view;
+  state.view = view;
+  setupClose();
+  renderHead();
+  render();
+}
+
+(function bindSetupPrompt() {
+  const ov = $("setupPrompt");
+  if (!ov) return;
+  $("setupClose")?.addEventListener("click", setupClose);
+  $("setupSkip")?.addEventListener("click", setupClose);
+  $("setupBack")?.addEventListener("click", () => { bootState.step = 1; setupRender(); });
+  document.querySelectorAll("#setupSteps .setup-step").forEach((b) => {
+    b.addEventListener("click", () => {
+      if (b.disabled) return;
+      const step = Number(b.dataset.setupStep);
+      if (step === 1 || (step === 2 && bootState.market)) {
+        bootState.step = step;
+        setupRender();
+      }
+    });
+  });
+  ov.addEventListener("click", (e) => {
+    if (e.target === ov) { setupClose(); return; }
+    const mBtn = e.target.closest("[data-setup-market]");
+    if (mBtn) {
+      bootState.market = mBtn.dataset.setupMarket || "dfs";
+      bootState.step = 2;
+      setupRender();
+      return;
+    }
+    const bBtn = e.target.closest("[data-setup-view]");
+    if (bBtn) {
+      setupSelectBook(bBtn.dataset.setupGroup || bootState.market || "dfs", bBtn.dataset.setupView || "pp");
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (ov.hidden) return;
+    if (e.key === "Escape") { e.preventDefault(); setupClose(); }
+  }, true);
+  document.addEventListener("click", (e) => {
+    if (!ov.hidden && e.target.closest && e.target.closest("[data-tour-start]")) setupClose();
+  }, true);
+})();
+
+document.body.classList.add("boot-active");
+setTimeout(() => {
+  const el = $("loader");
+  if (el && !bootState.done) el.classList.add("is-slow");
+}, 5500);
+setTimeout(() => {
+  if (!bootState.done) bootFinish();
+}, BOOT_MAX_MS);
+
 restorePicks();
+restoreCorrStacks();
+pruneExpiredBets({ useActiveGames: false });
 updateBetsTab();
+updateSlipTab();
 loadData();
