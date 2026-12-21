@@ -3291,3 +3291,5 @@ body.slip-zoom-open { overflow: hidden; }
   .slip-zoom-foot { padding: 12px 14px 16px; }
   .slip-zoom .sz-cta { font-size: 14px; padding: 10px 14px; }
 }
+
+.gp-pill.src.demon { background: rgba(220, 38, 38, .18); color: #fca5a5; border-color: rgba(220, 38, 38, .45); }

@@ -799,9 +799,66 @@ function clearAlignedCache() {
   _alignedCacheStamp = "";
 }
 
+// All Signals Agree eligibility: only standard bets (PrizePicks Standard, Underdog
+// Standard, Pick6 / Dabble / Betr standard, traditional sportsbook standard lines)
+// or PrizePicks Demon Overs. Courtside, exchanges / prediction markets, Goblins,
+// Alternates, Demon Unders and lines <= 0 are never eligible.
+const ALIGNED_EXCLUDED_BOOKS = new Set(["courtside", "parlayplay", "betopenly"]);
+
+function alignedBookExcluded(book) {
+  const k = canonBook(String(book || "").toLowerCase());
+  return ALIGNED_EXCLUDED_BOOKS.has(k) || EXCHANGE_KEYS.has(k);
+}
+
+function alignedSourceForView(view) {
+  if (view === "pp" || view === "ev" || view === "all" || view === "middles") return "pp";
+  if (view === "ud") return "ud";
+  if (view === "pick6" || view === "dabble" || view === "betr") return view;
+  if (view === "books") return "books";
+  return ""; // exchanges / prediction markets / arb are not standard bets
+}
+
+function alignedEligible(row, line, src) {
+  if (!row) return false;
+  const n = Number(line);
+  if (!Number.isFinite(n) || n <= 0) return false;
+  const side = String(row.side || "");
+  const tier = String(row.pp_tier || "");
+  if (src === "pp-demon") return tier === "Demon" && side === "Over" && !!row.dfs?.prizepicks;
+  if (src === "pp") {
+    if (tier === "Demon") return side === "Over";
+    if (tier === "Goblin" || tier === "Alternate") return false;
+    if (row.is_alternate && !isFantasyStat(row.stat)) return false;
+    return true;
+  }
+  if (src === "ud") {
+    const u = row.dfs?.underdog;
+    if (!isStandardUd(row)) return false;
+    const m = Number(u?.multiplier);
+    if (u?.multiplier != null && Number.isFinite(m) && Math.abs(m - 1) > 0.001) return false;
+    return true;
+  }
+  if (src === "pick6" || src === "dabble" || src === "betr") {
+    if (row.is_alternate || tier === "Alternate" || tier === "Goblin") return false;
+    return !!bookOffer(row, src);
+  }
+  if (src === "books") {
+    if (row.is_alternate || tier === "Alternate" || tier === "Goblin" || tier === "Demon") return false;
+    const best = bestBookEdge(row);
+    if (best && alignedBookExcluded(best.book)) return false;
+    return true;
+  }
+  return false;
+}
+
 function alignedSignal(row, opts = {}) {
   if (!row || !row.player || !row.stat) return null;
   if (sportOf(row) !== "NBA") return null;
+  {
+    const eligLine = Number(opts.line ?? displayLine(row) ?? row.line);
+    const eligSrc = opts.src || alignedSourceForView(state.view);
+    if (!alignedEligible(row, eligLine, eligSrc)) return null;
+  }
   if (!state.nbaLogMap || !state.nbaSheetProj) return null;
 
   const side = String(row.side || "");
@@ -818,7 +875,7 @@ function alignedSignal(row, opts = {}) {
     _alignedCache.clear();
     _alignedCacheStamp = stamp;
   }
-  const cacheKey = `${normName(row.player)}|${normName(row.stat)}|${side}|${line.toFixed(2)}|${Number(edge).toFixed(1)}`;
+  const cacheKey = `${normName(row.player)}|${normName(row.stat)}|${side}|${line.toFixed(2)}|${Number(edge).toFixed(1)}|${opts.src || ""}|${row.pp_tier || ""}`;
   if (_alignedCache.has(cacheKey)) return _alignedCache.get(cacheKey);
 
   // 2. Last 5 game log hit rate (same math as popup Chart/Game Log & Hot/Cold)
@@ -3773,11 +3830,7 @@ function createCorrelatedStackFromLegs(legs, opts) {
       addedPicks++;
     }
     if (leg.bookKey === "prizepicks") {
-      const liveRow = boardProps().find((r) =>
-        normName(r.player) === normName(leg.player) &&
-        normName(r.stat) === normName(leg.stat) &&
-        String(r.side || "").toLowerCase() === String(leg.side || "").toLowerCase()
-      );
+      const liveRow = rowForPick({ player: leg.player, stat: leg.stat, side: leg.side, line: leg.line });
       addToSlip(liveRow || {
         player: leg.player, stat: leg.stat, side: leg.side, line: leg.line,
         sport: leg.sport || sport, game: leg.game || game, headshot: leg.headshot || "",
@@ -3819,7 +3872,12 @@ function restoreSlip() {
   try { saved = JSON.parse(localStorage.getItem("ev_pp_slip") || "[]"); } catch (_) { return; }
   if (!Array.isArray(saved) || !saved.length) return;
   const props = boardProps();
-  state.slip = saved.map((s) => props.find((r) => sameSlipLeg(s, r)) || s).filter(Boolean).slice(0, 10);
+  state.slip = saved.map((s) => {
+    const want = Number(s?.pp_line ?? s?.line);
+    const exact = Number.isFinite(want) ? props.find((r) => r.dfs?.prizepicks && sameSlipLeg(s, r)
+      && Math.abs(Number(r.dfs.prizepicks.line ?? r.line) - want) <= 0.01) : null;
+    return exact || s;
+  }).filter(Boolean).slice(0, 10);
   state.slip.forEach(hydrateSlipRow);
 }
 
@@ -4534,9 +4592,11 @@ function previewAligned(rows) {
     </div>`;
   }
   const byKey = new Map();
-  const consider = (r, line, edge, src) => {
+  const consider = (r, line, edge, src, srcKey) => {
     if (edge == null || edge <= 0 || !Number.isFinite(Number(line))) return;
-    const sig = alignedSignal(r, { line, edge });
+    if (!Number.isFinite(Number(line)) || Number(line) <= 0) return;
+    if (/courtside/i.test(String(src || ""))) return;
+    const sig = alignedSignal(r, { line, edge, src: srcKey });
     if (!sig) return;
     const key = `${normName(r.player)}|${normName(r.stat)}|${sig.side}|${sig.line.toFixed(2)}`;
     const prev = byKey.get(key);
@@ -4551,7 +4611,7 @@ function previewAligned(rows) {
       const rl = Number(r.line);
       if (!Number.isFinite(rl) || Math.abs(stdLine - rl) > 0.01) return;
       if (!isFantasyStat(r.stat) && sportsbookCount(r) < 2) return;
-      consider(r, stdLine, rowEdge(r), "PP Std");
+      consider(r, stdLine, rowEdge(r), "PP Std", "pp");
     });
   });
 
@@ -4560,18 +4620,28 @@ function previewAligned(rows) {
     (rows || []).forEach((r) => {
       if (!isStandardUd(r)) return;
       if (!isFantasyStat(r.stat) && sportsbookCount(r) < 2) return;
-      consider(r, displayLine(r), rowEdge(r), "UD Std");
+      consider(r, displayLine(r), rowEdge(r), "UD Std", "ud");
     });
   });
 
-  // 3. Traditional Best Price lines
+  // 3. PrizePicks Demon Overs (Demon line is easier to clear on the Over only)
+  withView("pp", () => {
+    (rows || []).forEach((r) => {
+      if (r.pp_tier !== "Demon" || r.side !== "Over" || !r.dfs?.prizepicks) return;
+      if (!isFantasyStat(r.stat) && sportsbookCount(r) < 2) return;
+      const dl = Number(r.dfs.prizepicks.line ?? r.line);
+      consider(r, dl, rowEdge(r), "PP Demon", "pp-demon");
+    });
+  });
+
+  // 4. Traditional Best Price lines (standard lines only; never Courtside / exchanges)
   (rows || []).forEach((r) => {
     if (r.is_alternate) return;
     const best = bestBookEdge(r);
-    if (!best) return;
+    if (!best || alignedBookExcluded(best.book)) return;
     const bm = BOOK_BY_KEY[best.book];
     const bLabel = bm ? (bm.short || bm.name) : String(best.book || "").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
-    consider(r, r.line, best.edge, bLabel);
+    consider(r, r.line, best.edge, bLabel, "books");
   });
 
   const hits = [...byKey.values()]
@@ -4589,7 +4659,7 @@ function previewAligned(rows) {
         ${headshotTag(r.headshot)}
         <button type="button" class="player-btn" data-player="${escapeHtml(r.player)}" data-eid="${escapeHtml(r.event_id || "")}" data-market="${escapeHtml(r.market || "")}" data-side="${escapeHtml(sig.side)}" data-line="${escapeHtml(String(sig.line))}">${escapeHtml(r.player)}</button>
         ${sideTag(sig.side)} <span class="line-num">${sig.line}</span> <span>${escapeHtml(r.stat)}</span>
-        <span class="gp-pill src">${escapeHtml(src)}</span>
+        <span class="gp-pill src${src === "PP Demon" ? " demon" : ""}">${escapeHtml(src)}</span>
       </div>
       <div class="gp-sig-pills">
         <span class="gp-pill edge">Edge +${sig.edge.toFixed(1)}</span>
@@ -6838,13 +6908,20 @@ function updateBetsTab() {
 function rowForPick(pick) {
   if (!pick?.player) return null;
   const line = Number(pick.line);
-  return boardProps().find((r) => {
+  if (!Number.isFinite(line)) return null;
+  // PrizePicks slip legs must be the exact PrizePicks line that was clicked, never a
+  // nearby Demon / Goblin / Alternate line for the same player + stat + side.
+  const hits = boardProps().filter((r) => {
     if (normName(r.player) !== normName(pick.player)) return false;
     if (!samePropStat(r.stat, pick.stat)) return false;
     if (String(r.side || "").toLowerCase() !== String(pick.side || "").toLowerCase()) return false;
-    const candidates = [r.line, r.dfs?.prizepicks?.line].map(Number);
-    return candidates.some((n) => Number.isFinite(n) && Number.isFinite(line) && Math.abs(n - line) < 0.26);
-  }) || null;
+    if (!r.dfs?.prizepicks) return false;
+    const pp = Number(r.dfs.prizepicks.line ?? r.line);
+    return Number.isFinite(pp) && Math.abs(pp - line) <= 0.01;
+  });
+  if (!hits.length) return null;
+  const tierRank = (r) => (r.pp_tier === "Demon" || r.pp_tier === "Goblin" || r.pp_tier === "Alternate" ? 1 : 0);
+  return hits.sort((a, b) => tierRank(a) - tierRank(b))[0];
 }
 
 function togglePick(pick) {
@@ -8845,8 +8922,25 @@ function openPlayerPopup(player, eventId, market, side, line, book) {
     ? `<div class="corr-why">PrizePicks ${escapeHtml(focus.side || "")} ${shownLine} pushes on exactly ${shownLine}. Cash needs ${String(focus.side || "").toLowerCase() === "under" ? `${Number(shownLine) - 1} or fewer` : `${Number(shownLine) + 1} or more`}. Books at ${bookLine} are a different bet.</div>`
     : "";
   const oppSide = focus.side === "Over" ? "Under" : focus.side === "Under" ? "Over" : focus.side === "Yes" ? "No" : focus.side === "No" ? "Yes" : "";
-  let oppRow = oppSide ? (mine.find((r) => r.stat === focus.stat && r.game === focus.game && r.side === oppSide)
-    || mine.find((r) => r.stat === focus.stat && r.side === oppSide)) : null;
+  // Opposite side must be the SAME line (and, when the popup is locked to a book, that
+  // book's posted line) so "Add Over" / "Add Under" never jumps to another line or a
+  // PrizePicks Demon / Goblin row. Otherwise fall back to the focused row itself.
+  const oppFocusLine = Number(focus.popupLine ?? focus.line);
+  const oppBook = focus.popupBook || "";
+  const oppLineOf = (r) => {
+    if (oppBook) {
+      const posted = postedBookLine(r, oppBook);
+      if (posted != null) return posted;
+    }
+    return Number(r.line);
+  };
+  const oppSameLine = (r) => r.stat === focus.stat && r.side === oppSide
+    && Number.isFinite(oppFocusLine) && Math.abs(oppLineOf(r) - oppFocusLine) <= 0.01
+    && (!oppBook || postedBookLine(r, oppBook) != null || Math.abs(Number(r.line) - oppFocusLine) <= 0.01);
+  const oppScore = (r) => (r.game === focus.game ? 0 : 2) + (oppBook && postedBookLine(r, oppBook) == null ? 1 : 0)
+    + ((r.pp_tier === "Demon" || r.pp_tier === "Goblin" || r.pp_tier === "Alternate") ? 0.5 : 0);
+  let oppRow = oppSide ? (mine.filter(oppSameLine).sort((a, b) => oppScore(a) - oppScore(b))[0] || null) : null;
+  if (oppRow && oppBook) oppRow = { ...oppRow, popupBook: oppBook, popupLine: oppFocusLine };
   focus = { ...focus, books: mergeBooks(focus.books) };
   if (oppRow) oppRow = { ...oppRow, books: mergeBooks(oppRow.books) };
   const bookKeys = unique([...Object.keys(focus.books || {}), ...Object.keys(oppRow?.books || {})]).sort();
