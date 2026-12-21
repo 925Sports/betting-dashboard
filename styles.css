@@ -1632,3 +1632,326 @@ html.tour-open, html.tour-open body { overflow: hidden; }
   .proj-bars .log-val { font-size: 11px; }
   .proj-hline-pill { font-size: 10px; padding: 3px 5px; }
 }
+
+
+/* =========================================================
+   All Signals Agree (Edge + Last 5 + Projections) &
+   Game Preview Best Bets by Market
+   ========================================================= */
+.aligned-chk {
+  border-color: rgba(25, 195, 125, 0.45);
+  background: rgba(25, 195, 125, 0.08);
+  color: #a7f3d0;
+  font-weight: 600;
+}
+.aligned-chk:has(input:checked) {
+  border-color: #fbbf24;
+  background: rgba(251, 191, 36, 0.16);
+  color: #fde68a;
+}
+
+.aligned-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: 0.01em;
+  background: rgba(25, 195, 125, 0.16);
+  border: 1px solid rgba(25, 195, 125, 0.45);
+  color: #6ee7b7;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.aligned-badge.perfect {
+  background: linear-gradient(135deg, rgba(251, 191, 36, 0.22), rgba(25, 195, 125, 0.22));
+  border-color: rgba(251, 191, 36, 0.65);
+  color: #fde68a;
+}
+.aligned-badge small {
+  font-weight: 600;
+  color: #cbd5e1;
+  font-size: 10.5px;
+}
+.aligned-row-meta {
+  margin-top: 3px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+.pcard-aligned {
+  margin: 0 0 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.pline-aligned {
+  margin-left: 4px;
+  padding: 1px 5px;
+  font-size: 10px;
+}
+
+/* Game Preview: All Signals Agree Callout */
+.gp-aligned-card {
+  border-color: rgba(251, 191, 36, 0.45);
+  background: linear-gradient(180deg, rgba(251, 191, 36, 0.07), rgba(14, 22, 38, 0.96) 55%);
+}
+.gp-aligned-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.gp-aligned-head h3 {
+  margin: 0;
+  color: #fde68a;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.gp-count-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: rgba(158, 192, 255, 0.14);
+  color: #cfe0ff;
+}
+.gp-aligned-card .gp-count-pill {
+  background: rgba(251, 191, 36, 0.2);
+  color: #fde68a;
+}
+.gp-aligned-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+.gp-aligned-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(13, 22, 39, 0.86);
+  border: 1px solid rgba(36, 52, 78, 0.9);
+  min-width: 0;
+}
+.gp-aligned-row.perfect {
+  border-color: rgba(251, 191, 36, 0.48);
+}
+.gp-aligned-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+.gp-sig-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.gp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.gp-pill.edge {
+  background: rgba(25, 195, 125, 0.16);
+  border: 1px solid rgba(25, 195, 125, 0.45);
+  color: #6ee7b7;
+}
+.gp-pill.l5 {
+  background: rgba(56, 189, 248, 0.15);
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  color: #7dd3fc;
+}
+.gp-pill.l5.perfect {
+  background: rgba(251, 191, 36, 0.2);
+  border-color: rgba(251, 191, 36, 0.6);
+  color: #fde68a;
+}
+.gp-pill.proj {
+  background: rgba(167, 139, 250, 0.15);
+  border: 1px solid rgba(167, 139, 250, 0.4);
+  color: #ddd6fe;
+}
+.gp-pill.src {
+  background: rgba(148, 163, 184, 0.14);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  color: #cbd5e1;
+  font-size: 10.5px;
+}
+
+/* Game Preview: Best Bets by Market (DFS, Exchange, Traditional, Arb) */
+.gp-markets-wrap {
+  display: grid;
+  gap: 10px;
+}
+.gp-markets-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.gp-markets-title h3 {
+  margin: 0;
+}
+.gp-markets-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  min-width: 0;
+}
+.gp-market-box {
+  background: rgba(11, 18, 32, 0.78);
+  border: 1px solid #1e2c44;
+  border-radius: 12px;
+  padding: 11px 12px;
+  min-width: 0;
+  max-width: 100%;
+}
+.gp-market-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid #182338;
+}
+.gp-market-head h4 {
+  margin: 0;
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #cfe0ff;
+}
+.gp-market-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 0;
+  border-bottom: 1px solid #162033;
+  min-width: 0;
+}
+.gp-market-row:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+.gp-market-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1 1 auto;
+  font-size: 13px;
+}
+.gp-market-left .player-btn {
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+  text-align: left;
+  padding: 0;
+}
+.gp-market-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.gp-price-pill {
+  font-size: 11.5px;
+  font-weight: 650;
+  color: #cbd5e1;
+  background: #131f35;
+  border: 1px solid #223352;
+  border-radius: 6px;
+  padding: 2px 6px;
+  font-variant-numeric: tabular-nums;
+}
+.gp-arb-row {
+  display: grid;
+  gap: 5px;
+  padding: 8px 0;
+  border-bottom: 1px solid #162033;
+  min-width: 0;
+}
+.gp-arb-row:last-child {
+  border-bottom: 0;
+  padding-bottom: 0;
+}
+.gp-arb-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.gp-arb-legs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  color: #cbd5e1;
+}
+.gp-arb-leg {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #111c30;
+  border: 1px solid #1f2f4d;
+  border-radius: 7px;
+  padding: 3px 7px;
+}
+
+@media (max-width: 900px) {
+  .gp-markets-grid {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 800px) {
+  .gp-aligned-row {
+    padding: 8px 9px;
+  }
+  .gp-sig-pills {
+    width: 100%;
+  }
+  .gp-market-box {
+    padding: 10px;
+  }
+  .gp-market-row {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .gp-market-right {
+    margin-left: auto;
+  }
+}

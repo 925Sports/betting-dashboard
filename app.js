@@ -123,6 +123,7 @@ const state = {
   picks: [],
   previewGame: "",
   minBooks: true,
+  alignedOnly: false,
   volFilter: "game",
   popupChartAll: false,
   layout: localStorage.getItem("ev_layout") || "table",
@@ -778,6 +779,117 @@ function rowEdge(row) {
   const pct = hitPct(row);
   if (pct == null) return null;
   return +(pct - breakEven()).toFixed(1);
+}
+
+function withView(view, fn) {
+  const prev = state.view;
+  state.view = view;
+  try { return fn(); } finally { state.view = prev; }
+}
+
+let _alignedCache = new Map();
+let _alignedCacheStamp = "";
+
+function clearAlignedCache() {
+  _alignedCache.clear();
+  _alignedCacheStamp = "";
+}
+
+function alignedSignal(row, opts = {}) {
+  if (!row || !row.player || !row.stat) return null;
+  if (sportOf(row) !== "NBA") return null;
+  if (!state.nbaLogMap || !state.nbaSheetProj) return null;
+
+  const side = String(row.side || "");
+  if (side !== "Over" && side !== "Under") return null;
+
+  const line = Number(opts.line ?? displayLine(row) ?? row.line);
+  if (!Number.isFinite(line)) return null;
+
+  const edge = opts.edge !== undefined ? opts.edge : rowEdge(row);
+  if (edge == null || !Number.isFinite(Number(edge)) || Number(edge) <= 0) return null;
+
+  const stamp = `${state.view}|${state.nbaLogMap ? 1 : 0}|${state.nbaSheetProj?.size || 0}|${state.nbaRoster?.length || 0}|${state.nbaOnOff?.length || 0}|${state.nbaWithWithout?.length || 0}`;
+  if (stamp !== _alignedCacheStamp) {
+    _alignedCache.clear();
+    _alignedCacheStamp = stamp;
+  }
+  const cacheKey = `${normName(row.player)}|${normName(row.stat)}|${side}|${line.toFixed(2)}|${Number(edge).toFixed(1)}`;
+  if (_alignedCache.has(cacheKey)) return _alignedCache.get(cacheKey);
+
+  // 2. Last 5 game log hit rate (same math as popup Chart/Game Log & Hot/Cold)
+  const hit = nbaRecentHit({ ...row, line, side }, 5);
+  if (!hit || hit.graded < 4 || hit.hits < 4 || hit.pct < 80) {
+    _alignedCache.set(cacheKey, null);
+    return null;
+  }
+
+  // 3. Projection data (same lookup as renderProjectionsChart)
+  const focus = { ...row, line, side };
+  const sk = nbaProjStatKey(row.stat);
+  const sheetRec = nbaSheetProjOf(row.player, row.stat, line);
+  const roster = nbaRosterOf(row.player);
+  const rosterStat = roster?.stats?.[sk] || {};
+  const isFp = isFantasyStat(row.stat);
+  const totalProjection = sheetRec?.totalProjection ?? posSheetNum(row.projection) ?? rosterStat.totalProjection ?? (isFp ? (roster?.totalProjection ?? roster?.fp) : null);
+  const avgProjected = sheetRec?.avgProjected ?? rosterStat.avgProjected ?? (isFp ? roster?.avgProjected : null);
+  const dvpAdjusted = sheetRec?.dvpAdjusted ?? rosterStat.dvpAdjusted ?? (isFp ? roster?.dvpAdjusted : null);
+  let proj = null;
+  let projLabel = "Proj";
+  let onOffProj = null;
+  if (totalProjection != null && Number.isFinite(Number(totalProjection))) {
+    proj = Number(totalProjection);
+    projLabel = "Total Proj";
+  } else if (avgProjected != null && Number.isFinite(Number(avgProjected))) {
+    proj = Number(avgProjected);
+    projLabel = "Avg Proj";
+  } else if (dvpAdjusted != null && Number.isFinite(Number(dvpAdjusted))) {
+    proj = Number(dvpAdjusted);
+    projLabel = "DVP Adj";
+  } else {
+    const oo = nbaOnOffCourtProjection(focus);
+    onOffProj = oo && oo.adjProj > 0 ? oo.adjProj : null;
+    if (onOffProj != null && Number.isFinite(Number(onOffProj))) {
+      proj = Number(onOffProj);
+      projLabel = "On/Off Proj";
+    }
+  }
+  if (proj == null) {
+    _alignedCache.set(cacheKey, null);
+    return null;
+  }
+
+  const over = side === "Over";
+  const projAgrees = over ? proj > line + 0.05 : proj < line - 0.05;
+  if (!projAgrees) {
+    _alignedCache.set(cacheKey, null);
+    return null;
+  }
+
+  const res = {
+    edge: +Number(edge).toFixed(1),
+    line,
+    side,
+    hits: hit.hits,
+    graded: hit.graded,
+    hitPct: hit.pct,
+    perfect: hit.hits === 5 && hit.graded === 5,
+    proj: +proj.toFixed(1),
+    projLabel,
+    onOffProj: onOffProj != null ? +Number(onOffProj).toFixed(1) : null,
+  };
+  _alignedCache.set(cacheKey, res);
+  return res;
+}
+
+function alignedBadgeHtml(sig, compact) {
+  if (!sig) return "";
+  const cls = sig.perfect ? "aligned-badge perfect" : "aligned-badge";
+  const tip = `All 3 signals agree (${sig.side} ${sig.line}): Edge +${sig.edge.toFixed(1)} · Last 5: ${sig.hits}/${sig.graded} · ${sig.projLabel}: ${sig.proj.toFixed(1)}${sig.onOffProj != null ? ` · On/Off: ${sig.onOffProj.toFixed(1)}` : ""}`;
+  if (compact) {
+    return `<span class="${cls} pline-aligned" title="${escapeHtml(tip)}">★ ${sig.hits}/${sig.graded}</span>`;
+  }
+  return `<span class="${cls}" title="${escapeHtml(tip)}">★ 3/3 Aligned <small>L5 ${sig.hits}/${sig.graded} · Proj ${sig.proj.toFixed(1)}</small></span>`;
 }
 
 function edgeNote(row) {
@@ -2359,6 +2471,7 @@ function applyFilters(rows) {
       if (minPct > 0 && hp == null) return false;
       if (hp != null && hp < minPct) return false;
     }
+    if (state.alignedOnly && !alignedSignal(r)) return false;
     if (q && !`${r.player} ${r.stat} ${r.game} ${r.side}`.toLowerCase().includes(q)) return false;
     // When searching, show all standard lines for that player.
     if (q && r.is_alternate && !isFantasyStat(r.stat)) return false;
@@ -3717,12 +3830,254 @@ function rowsForGame(game) {
 }
 
 function previewBest(rows) {
-  return rows
-    .filter((r) => r.dfs?.prizepicks && (!r.pp_tier || r.pp_tier === "Standard") && !r.is_alternate)
-    .map((r) => ({ r, edge: rowEdge(r) }))
-    .filter((x) => x.r.pct_to_hit != null)
-    .sort((a, b) => (b.edge ?? -999) - (a.edge ?? -999))
-    .slice(0, 12);
+  return withView("pp", () => {
+    const byKey = new Map();
+    (rows || []).forEach((r) => {
+      const stdLine = ppStandardLineFor(r);
+      if (stdLine == null) return;
+      if (ppLineMismatch(r)) return;
+      const rl = Number(r.line);
+      if (!Number.isFinite(rl) || Math.abs(stdLine - rl) > 0.01) return;
+      if (!isFantasyStat(r.stat) && sportsbookCount(r) < 2) return;
+      const edge = rowEdge(r);
+      const hp = hitPct(r);
+      if (edge == null || hp == null) return;
+      const key = `${normName(r.player)}|${normName(r.stat)}|${String(r.side || "").toLowerCase()}|${stdLine.toFixed(2)}`;
+      const prev = byKey.get(key);
+      if (!prev || edge > prev.edge) byKey.set(key, { r, edge, hp, line: stdLine });
+    });
+    const all = [...byKey.values()];
+    const pos = all.filter((x) => x.edge > 0).sort((a, b) => b.edge - a.edge);
+    const list = pos.length ? pos : all.sort((a, b) => b.edge - a.edge);
+    return list.slice(0, 12);
+  });
+}
+
+function previewAligned(rows) {
+  const sport = sportOf((rows || []).find((r) => sportOf(r)) || {});
+  if (sport !== "NBA") return "";
+  if ((state.nbaLogLoading && !state.nbaLogMap) || (state.nbaSheetProjLoading && !state.nbaSheetProj)) {
+    return `<div class="preview-card gp-aligned-card">
+      <div class="gp-aligned-head"><h3>★ All Signals Agree · Edge + L5 + Proj</h3></div>
+      <div class="muted">Loading Last 5 game logs and projections…</div>
+    </div>`;
+  }
+  const byKey = new Map();
+  const consider = (r, line, edge, src) => {
+    if (edge == null || edge <= 0 || !Number.isFinite(Number(line))) return;
+    const sig = alignedSignal(r, { line, edge });
+    if (!sig) return;
+    const key = `${normName(r.player)}|${normName(r.stat)}|${sig.side}|${sig.line.toFixed(2)}`;
+    const prev = byKey.get(key);
+    if (!prev || sig.edge > prev.sig.edge) byKey.set(key, { r, sig, src });
+  };
+
+  // 1. Standard PrizePicks lines first
+  withView("pp", () => {
+    (rows || []).forEach((r) => {
+      const stdLine = ppStandardLineFor(r);
+      if (stdLine == null || ppLineMismatch(r)) return;
+      const rl = Number(r.line);
+      if (!Number.isFinite(rl) || Math.abs(stdLine - rl) > 0.01) return;
+      if (!isFantasyStat(r.stat) && sportsbookCount(r) < 2) return;
+      consider(r, stdLine, rowEdge(r), "PP Std");
+    });
+  });
+
+  // 2. Standard Underdog lines
+  withView("ud", () => {
+    (rows || []).forEach((r) => {
+      if (!isStandardUd(r)) return;
+      if (!isFantasyStat(r.stat) && sportsbookCount(r) < 2) return;
+      consider(r, displayLine(r), rowEdge(r), "UD Std");
+    });
+  });
+
+  // 3. Traditional Best Price lines
+  (rows || []).forEach((r) => {
+    if (r.is_alternate) return;
+    const best = bestBookEdge(r);
+    if (!best) return;
+    const bm = BOOK_BY_KEY[best.book];
+    const bLabel = bm ? (bm.short || bm.name) : String(best.book || "").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+    consider(r, r.line, best.edge, bLabel);
+  });
+
+  const hits = [...byKey.values()]
+    .sort((a, b) => (b.sig.perfect ? 1 : 0) - (a.sig.perfect ? 1 : 0) || b.sig.hits - a.sig.hits || b.sig.edge - a.sig.edge)
+    .slice(0, 10);
+
+  return `<div class="preview-card gp-aligned-card">
+    <div class="gp-aligned-head">
+      <h3>★ All Signals Agree · Edge + Last 5 + Projections</h3>
+      <span class="gp-count-pill">${hits.length} aligned</span>
+    </div>
+    <div class="corr-why">Plays in this game where +EV Edge is positive, the player hit at least 4 of their Last 5 games on this line, and Projections agree with the bet side.</div>
+    ${hits.length ? `<div class="gp-aligned-list">${hits.map(({ r, sig, src }) => `<div class="gp-aligned-row ${sig.perfect ? "perfect" : ""}">
+      <div class="gp-aligned-left">
+        ${headshotTag(r.headshot)}
+        <button type="button" class="player-btn" data-player="${escapeHtml(r.player)}" data-eid="${escapeHtml(r.event_id || "")}" data-market="${escapeHtml(r.market || "")}" data-side="${escapeHtml(sig.side)}" data-line="${escapeHtml(String(sig.line))}">${escapeHtml(r.player)}</button>
+        ${sideTag(sig.side)} <span class="line-num">${sig.line}</span> <span>${escapeHtml(r.stat)}</span>
+        <span class="gp-pill src">${escapeHtml(src)}</span>
+      </div>
+      <div class="gp-sig-pills">
+        <span class="gp-pill edge">Edge +${sig.edge.toFixed(1)}</span>
+        <span class="gp-pill l5 ${sig.perfect ? "perfect" : ""}">L5 ${sig.hits}/${sig.graded}</span>
+        <span class="gp-pill proj">Proj ${sig.proj.toFixed(1)} vs ${sig.line}</span>
+      </div>
+    </div>`).join("")}</div>` : `<div class="muted" style="margin-top:8px">No plays in this game have +EV Edge, Last 5 (4/5+), and Projections all agreeing right now.</div>`}
+  </div>`;
+}
+
+function previewBestMarkets(rows) {
+  const list = rows || [];
+
+  // 1. Best DFS (PP standard, UD standard, Pick6, Dabble, Betr)
+  const dfsByPlay = new Map();
+  const dfsViews = [
+    { view: "pp", book: "prizepicks", ok: (r) => {
+      const stdLine = ppStandardLineFor(r);
+      if (stdLine == null || ppLineMismatch(r)) return false;
+      const rl = Number(r.line);
+      if (!Number.isFinite(rl) || Math.abs(stdLine - rl) > 0.01) return false;
+      return isFantasyStat(r.stat) || sportsbookCount(r) >= 2;
+    }},
+    { view: "ud", book: "underdog", ok: (r) => isStandardUd(r) && (isFantasyStat(r.stat) || sportsbookCount(r) >= 2) },
+    { view: "pick6", book: "pick6", ok: (r) => Boolean(r.dfs?.pick6) && !r.is_alternate && sportsbookCount(r) >= 2 },
+    { view: "dabble", book: "dabble", ok: (r) => Boolean(pickemQuote(r, "dabble")) },
+    { view: "betr", book: "betr", ok: (r) => Boolean(pickemQuote(r, "betr")) },
+  ];
+  dfsViews.forEach(({ view, book, ok }) => {
+    withView(view, () => {
+      list.forEach((r) => {
+        if (!ok(r)) return;
+        const edge = rowEdge(r);
+        if (edge == null || edge <= 0) return;
+        const line = displayLine(r) ?? r.line;
+        const key = `${normName(r.player)}|${normName(r.stat)}|${String(r.side || "").toLowerCase()}|${line}`;
+        const prev = dfsByPlay.get(key);
+        if (!prev || edge > prev.edge) dfsByPlay.set(key, { r, book, line, edge });
+      });
+    });
+  });
+  const bestDfs = [...dfsByPlay.values()].sort((a, b) => b.edge - a.edge).slice(0, 6);
+
+  // 2. Best Exchange (Novig, ProphetX, Kalshi, Polymarket)
+  const exByPlay = new Map();
+  ["novig", "prophetx", "kalshi", "polymarket"].forEach((exKey) => {
+    withView(exKey, () => {
+      list.forEach((r) => {
+        if (exKey === "kalshi" ? !kalshiOffer(r) : !isStandardExchange(r, exKey)) return;
+        const edge = rowEdge(r);
+        if (edge == null || edge <= 0) return;
+        let priceTxt = "";
+        if (exKey === "kalshi") {
+          const k = kalshiOffer(r);
+          priceTxt = k?.cents != null ? `${k.cents}¢` : "";
+        } else {
+          const b = bookOffer(r, exKey);
+          priceTxt = b?.price != null ? american(b.price) : "";
+        }
+        const line = r.line;
+        const key = `${normName(r.player)}|${normName(r.stat)}|${String(r.side || "").toLowerCase()}|${line}`;
+        const prev = exByPlay.get(key);
+        if (!prev || edge > prev.edge) exByPlay.set(key, { r, book: exKey, line, priceTxt, edge });
+      });
+    });
+  });
+  const bestEx = [...exByPlay.values()].sort((a, b) => b.edge - a.edge).slice(0, 6);
+
+  // 3. Best Traditional Sportsbook
+  const tradByPlay = new Map();
+  list.forEach((r) => {
+    const best = bestBookEdge(r);
+    if (!best) return;
+    const key = `${normName(r.player)}|${normName(r.stat)}|${String(r.side || "").toLowerCase()}|${r.line}`;
+    const prev = tradByPlay.get(key);
+    if (!prev || best.edge > prev.edge) {
+      tradByPlay.set(key, { r, book: best.book, line: r.line, priceTxt: american(best.price), edge: best.edge });
+    }
+  });
+  const bestTrad = [...tradByPlay.values()].sort((a, b) => b.edge - a.edge).slice(0, 6);
+
+  // 4. Best Arb (check traditional, exchange, cross, dfs)
+  const arbByKey = new Map();
+  const prevDesk = state.arbDesk;
+  try {
+    const stdOnlyList = list.filter((r) => !r.dfs?.prizepicks || ppStandardLineFor(r) != null);
+    [["traditional", "Trad"], ["exchange", "Exch"], ["cross", "DFS×Book"], ["dfs", "DFS"]].forEach(([desk, tag]) => {
+      state.arbDesk = desk;
+      const pool = (desk === "cross" || desk === "dfs") ? stdOnlyList : list;
+      arbPairs(pool).forEach((p) => {
+        const key = `${normName(p.player)}|${normName(p.stat)}|${p.line}|${p.over.book}|${p.under.book}`;
+        const prev = arbByKey.get(key);
+        if (!prev || p.arb > prev.p.arb) arbByKey.set(key, { p, tag });
+      });
+    });
+  } finally {
+    state.arbDesk = prevDesk;
+  }
+  const bestArb = [...arbByKey.values()].sort((a, b) => b.p.arb - a.p.arb).slice(0, 6);
+
+  const renderRow = (x) => {
+    const bm = BOOK_BY_KEY[x.book];
+    const bBadge = bm ? bookMark(bm, "sm") : `<span class="gp-pill src">${escapeHtml(String(x.book || "").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()))}</span>`;
+    return `<div class="gp-market-row">
+      <div class="gp-market-left">
+        ${bBadge}
+        <button type="button" class="player-btn" data-player="${escapeHtml(x.r.player)}" data-eid="${escapeHtml(x.r.event_id || "")}" data-market="${escapeHtml(x.r.market || "")}" data-side="${escapeHtml(x.r.side)}" data-line="${escapeHtml(String(x.line ?? ""))}">${escapeHtml(x.r.player)}</button>
+        ${sideTag(x.r.side)} <span class="line-num">${x.line ?? ""}</span> <span>${escapeHtml(x.r.stat)}</span>
+      </div>
+      <div class="gp-market-right">
+        ${x.priceTxt ? `<span class="gp-price-pill">${escapeHtml(x.priceTxt)}</span>` : ""}
+        <span class="${edgeClass(x.edge)}">+${x.edge.toFixed(1)}</span>
+      </div>
+    </div>`;
+  };
+
+  const renderArb = ({ p, tag }) => {
+    const om = BOOK_BY_KEY[p.over.book];
+    const um = BOOK_BY_KEY[p.under.book];
+    return `<div class="gp-arb-row">
+      <div class="gp-arb-top">
+        <div class="gp-market-left">
+          <span class="gp-pill src">${escapeHtml(tag)}</span>
+          <button type="button" class="player-btn" data-player="${escapeHtml(p.player)}" data-eid="${escapeHtml(p.event_id || "")}" data-market="${escapeHtml(p.market || "")}" data-side="Over" data-line="${escapeHtml(String(p.line ?? ""))}">${escapeHtml(p.player)}</button>
+          <span class="line-num">${p.line ?? ""}</span> <span>${escapeHtml(p.stat)}</span>
+        </div>
+        <span class="pct good">+${p.arb.toFixed(2)}%</span>
+      </div>
+      <div class="gp-arb-legs">
+        <span class="gp-arb-leg">${sideTag("Over")} ${om ? bookMark(om, "sm") : escapeHtml(p.over.book)} <b>${american(p.over.price)}</b></span>
+        <span class="gp-arb-leg">${sideTag("Under")} ${um ? bookMark(um, "sm") : escapeHtml(p.under.book)} <b>${american(p.under.price)}</b></span>
+      </div>
+    </div>`;
+  };
+
+  return `<div class="preview-card gp-markets-wrap">
+    <div class="gp-markets-title">
+      <h3>Best bets for this game</h3>
+      <span class="muted" style="font-size:12px">Top +EV edges across DFS, Exchanges, Traditional books &amp; Arbitrage</span>
+    </div>
+    <div class="gp-markets-grid">
+      <div class="gp-market-box">
+        <div class="gp-market-head"><h4>Best DFS</h4><span class="gp-count-pill">${bestDfs.length}</span></div>
+        ${bestDfs.length ? bestDfs.map(renderRow).join("") : `<div class="muted">No +EV DFS plays for this game right now.</div>`}
+      </div>
+      <div class="gp-market-box">
+        <div class="gp-market-head"><h4>Best Exchange</h4><span class="gp-count-pill">${bestEx.length}</span></div>
+        ${bestEx.length ? bestEx.map(renderRow).join("") : `<div class="muted">No +EV Exchange plays for this game right now.</div>`}
+      </div>
+      <div class="gp-market-box">
+        <div class="gp-market-head"><h4>Best Traditional</h4><span class="gp-count-pill">${bestTrad.length}</span></div>
+        ${bestTrad.length ? bestTrad.map(renderRow).join("") : `<div class="muted">No +EV Traditional book plays for this game right now.</div>`}
+      </div>
+      <div class="gp-market-box">
+        <div class="gp-market-head"><h4>Best Arb</h4><span class="gp-count-pill">${bestArb.length}</span></div>
+        ${bestArb.length ? bestArb.map(renderArb).join("") : `<div class="muted">No arbs for this game right now.</div>`}
+      </div>
+    </div>
+  </div>`;
 }
 
 function rowTeam(r) {
@@ -4899,6 +5254,8 @@ function parseNbaStatsCsv(text) {
 }
 
 function refreshNbaViews() {
+  clearAlignedCache();
+  if (state.section === "props") render();
   if (state.section === "preview") renderPreview();
   if (!$("popup")?.hidden && state.popupKey) {
     const parts = state.popupKey.split("|");
@@ -5462,6 +5819,8 @@ function renderPreview() {
       <div class="script">${venueIcon(wxRow)} ${escapeHtml(loc)}${wx ? ` · ${weatherIcon(wxRow)} ${escapeHtml(wx)}` : ""}</div>
       <div class="preview-lines">${lineBits || `<span class="muted">No consensus game line yet</span>`}</div>
     </div>
+    ${previewAligned(rows)}
+    ${previewBestMarkets(rows)}
     ${previewGameMarkets(sample)}
     ${previewNba(sample)}
     ${previewHotCold(rows)}
@@ -5469,10 +5828,11 @@ function renderPreview() {
     <div class="preview-grid">
       <div class="preview-card">
         <h3>Best props</h3>
-        ${best.length ? best.map(({ r, edge }) => `<div class="preview-prop">
-          <div class="player-row">${headshotTag(r.headshot)}<button type="button" class="player-btn" data-player="${escapeHtml(r.player)}" data-eid="${escapeHtml(r.event_id || "")}" data-market="${escapeHtml(r.market || "")}" data-side="${escapeHtml(r.side)}">${escapeHtml(r.player)}</button>
-            ${sideTag(r.side)} <span class="line-num">${r.line ?? ""}</span> ${escapeHtml(r.stat)}</div>
-          <span class="${edgeClass(edge)}">${edge == null ? (hitPct(r) != null ? hitPct(r).toFixed(1) + "%" : "—") : `${edge > 0 ? "+" : ""}${edge.toFixed(1)}`}</span>
+        <div class="corr-why" style="margin:-4px 0 6px">PrizePicks standard lines only.</div>
+        ${best.length ? best.map(({ r, edge, hp, line }) => `<div class="preview-prop">
+          <div class="player-row">${headshotTag(r.headshot)}<button type="button" class="player-btn" data-player="${escapeHtml(r.player)}" data-eid="${escapeHtml(r.event_id || "")}" data-market="${escapeHtml(r.market || "")}" data-side="${escapeHtml(r.side)}" data-line="${escapeHtml(String(line ?? r.line ?? ""))}">${escapeHtml(r.player)}</button>
+            ${sideTag(r.side)} <span class="line-num">${line ?? r.line ?? ""}</span> ${escapeHtml(r.stat)}</div>
+          <span class="${edgeClass(edge)}">${edge == null ? (hp != null ? hp.toFixed(1) + "%" : "—") : `${edge > 0 ? "+" : ""}${edge.toFixed(1)}`}</span>
         </div>`).join("") : `<div class="muted">No standard PP props with a hit rate yet.</div>`}
       </div>
       <div class="preview-card">
@@ -6414,10 +6774,12 @@ function render(full) {
     const sideClass = r.side === "Over" || r.side === "Yes" ? "over" : (r.side === "Under" || r.side === "No" ? "under" : "");
     const lineTxt = displayLine(r);
     const edge = rowEdge(r);
+    const sig = alignedSignal(r, { line: lineTxt, edge });
     return `
       <tr>
         <td>
           <div class="player-row">${headshotTag(r.headshot)}<button type="button" class="player-btn" data-player="${escapeHtml(r.player)}" data-eid="${escapeHtml(r.event_id || "")}" data-market="${escapeHtml(r.market || "")}" data-side="${escapeHtml(r.side)}" data-line="${escapeHtml(String(lineTxt ?? r.line ?? ""))}">${escapeHtml(r.player)}${posTag(r)}</button>${venueIcon(r)}${weatherIcon(r)}${flagIcons(r)}</div>
+          ${sig ? `<div class="aligned-row-meta">${alignedBadgeHtml(sig)}</div>` : ""}
           <div class="game"><span class="sport-tag ${escapeHtml(String(r.sport || "").toLowerCase())}">${escapeHtml(r.sport || "")}</span> ${escapeHtml(matchup(r))} · ${escapeHtml(fmtWhen(r.commence_time))}</div>
           <div class="script">${scriptLine(r)}${r.broadcasts ? ` · ${escapeHtml(r.broadcasts)}` : ""}</div>
         </td>
@@ -6461,6 +6823,7 @@ function currentBoardSignature() {
     $("minPct")?.value || "",
     ($("q")?.value || "").trim().toLowerCase(),
     state.arbDesk || "",
+    state.alignedOnly ? "1" : "0",
   ].join("|");
 }
 
@@ -6582,6 +6945,7 @@ function playerCards(rows) {
   return cards.slice(0, 80).map(({ list }) => {
     const top = list[0];
     const topEdge = rowEdge(top);
+    const topSig = alignedSignal(top, { line: displayLine(top), edge: topEdge });
     const tone = topEdge == null ? "" : topEdge >= 0 ? "up" : "down";
     const hero = `<button type="button" class="pcard-hero" data-player="${escapeHtml(top.player)}" data-eid="${escapeHtml(top.event_id || "")}" data-market="${escapeHtml(top.market || "")}" data-side="${escapeHtml(top.side)}" data-line="${escapeHtml(String(displayLine(top) ?? top.line ?? ""))}">
         <div class="pcard-play">${sideTag(top.side)}<div><div class="pcard-num">${displayLine(top) ?? "—"}</div><div class="pcard-stat">${escapeHtml(top.stat || "")}</div></div></div>
@@ -6596,8 +6960,9 @@ function playerCards(rows) {
       </div>`;
     const lines = list.slice(1, 6).map((r) => {
       const edge = rowEdge(r);
+      const rSig = alignedSignal(r, { line: displayLine(r), edge });
       return `<div class="pline" data-player="${escapeHtml(r.player)}" data-eid="${escapeHtml(r.event_id || "")}" data-market="${escapeHtml(r.market || "")}" data-side="${escapeHtml(r.side)}" data-line="${escapeHtml(String(displayLine(r) ?? r.line ?? ""))}">
-        <div class="pline-main">${sideTag(r.side)} <span class="pline-stat">${escapeHtml(r.stat || "")}</span> <span class="line-num">${displayLine(r) ?? "—"}</span></div>
+        <div class="pline-main">${sideTag(r.side)} <span class="pline-stat">${escapeHtml(r.stat || "")}</span> <span class="line-num">${displayLine(r) ?? "—"}</span>${rSig ? alignedBadgeHtml(rSig, true) : ""}</div>
         <div class="pline-edge ${edgeClass(edge)}">${edge == null ? "—" : (edge > 0 ? "+" : "") + edge.toFixed(1)}<small>${hitPct(r) != null ? hitPct(r).toFixed(1) + "%" : ""}</small></div>
       </div>`;
     }).join("");
@@ -6610,6 +6975,7 @@ function playerCards(rows) {
           <div class="pcard-sub"><span class="sport-tag ${escapeHtml(String(top.sport || "").toLowerCase())}">${escapeHtml(top.sport || "")}</span>${escapeHtml(matchup(top))} · ${escapeHtml(fmtWhen(top.commence_time))}</div>
         </div>
       </div>
+      ${topSig ? `<div class="pcard-aligned">${alignedBadgeHtml(topSig)}</div>` : ""}
       ${hero}
       ${lines ? `<div class="pcard-lines">${lines}</div>` : ""}
       ${more}
@@ -6832,6 +7198,11 @@ $("stacksBody")?.addEventListener("click", (e) => {
 $("arbStake")?.addEventListener("input", () => { if (state.view === "arb") render(); });
 $("minBooks")?.addEventListener("change", () => {
   state.minBooks = !!$("minBooks").checked;
+  render();
+});
+$("alignedOnly")?.addEventListener("change", () => {
+  state.alignedOnly = !!$("alignedOnly").checked;
+  state.rowCap = 200;
   render();
 });
 let qTimer = null;
