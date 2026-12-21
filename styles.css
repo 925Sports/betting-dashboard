@@ -1595,3 +1595,40 @@ html.tour-open, html.tour-open body { overflow: hidden; }
     line-height: 1.2;
   }
 }
+
+
+/* Player popup · Projections tab: horizontal stat line across the bars */
+.proj-chart { display: block; }
+.proj-plot { position: relative; padding-right: 70px; }
+/* Older unused .proj-bars rules set display:flex; keep the projections chart on the log-bars grid so it spans the popup. */
+.proj-bars.log-bars { display: grid; grid-template-columns: repeat(var(--slots, 2), minmax(0, 1fr)); justify-content: stretch; }
+.proj-bars .log-track { height: 140px; flex-basis: 140px; }
+.proj-bars .log-lab { text-align: center; line-height: 1.2; }
+/* Top-align columns and reserve two label lines so a wrapped label (e.g. On/Off Proj on phones) can't shift its bar or the line. */
+.proj-bars.log-bars { align-items: start; }
+.proj-bars .log-lab { min-height: 26px; }
+.proj-line-layer {
+  position: absolute; left: 0; right: 0; top: 16px; height: 140px;
+  pointer-events: none; z-index: 3;
+}
+.proj-hline {
+  position: absolute; left: 0; right: 0; height: 0;
+  border-top: 2px dashed #f4f7fb;
+  filter: drop-shadow(0 0 1px rgba(0,0,0,.8));
+}
+.proj-hline-pill {
+  position: absolute; right: 0; transform: translateY(50%);
+  background: #f4f7fb; color: #0b1220;
+  font-size: 11px; font-weight: 800; line-height: 1;
+  padding: 3px 6px; border-radius: 999px; white-space: nowrap;
+  box-shadow: 0 0 0 1px rgba(0,0,0,.35);
+}
+.proj-meta-bit { white-space: nowrap; }
+.proj-meta b { display: inline; color: #e8eef8; font-size: inherit; letter-spacing: 0; text-transform: none; margin: 0; }
+@media (max-width: 800px) {
+  .proj-plot { padding-right: 62px; }
+  .proj-bars { gap: 6px; }
+  .proj-bars .log-lab { font-size: 10px; }
+  .proj-bars .log-val { font-size: 11px; }
+  .proj-hline-pill { font-size: 10px; padding: 3px 5px; }
+}

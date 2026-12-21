@@ -1663,10 +1663,12 @@ function nbaOnOffEffectForStat(starName, mateName, team, baseProj, stat) {
       minDelta: ww.minShr * share,
     };
   }
-  if (!isFp) {
+  // Fantasy Score also falls back to the game-log with/without split when nba_with_without.csv
+  // has no row (e.g. an absent teammate with only 1 game played this season, like a rookie).
+  {
     const logSplit = nbaLogSplitWithWithout(mateName, starName, t, stat);
     if (logSplit) return logSplit;
-    if (ww && ww.withoutGp >= 2 && ww.baseFp > 0 && baseProj > 0) {
+    if (!isFp && ww && ww.withoutGp >= 2 && ww.baseFp > 0 && baseProj > 0) {
       const total = ww.withGp + ww.withoutGp;
       const share = total > 0 ? ww.withGp / total : 0;
       const pct = Math.max(-0.2, Math.min(0.2, (ww.fpShr * share) / ww.baseFp));
@@ -1836,6 +1838,47 @@ function onOffHtml(focus) {
   <div class="corr-why" style="margin-top:6px">Uses full-season game splits when ≥2 games missed, or clamped/shrunk FP/min stints (min 30 on / 18 off) anchored to this stat's baseline.</div>`;
 }
 
+// On/Off Court projection: baseline projection moved by the combined on/off effect of
+// teammates who are currently Out / Doubtful / Questionable (same math as the On/Off Court block).
+function nbaOnOffCourtProjection(focus) {
+  if (sportOf(focus) !== "NBA") return null;
+  const roster = nbaRosterOf(focus.player);
+  const team = String(roster?.team || "").toUpperCase();
+  const name = focus.player;
+  const nameKey = normName(name);
+  const line = Number(displayLine(focus) ?? focus.line);
+  const sheetRec = nbaSheetProjOf(name, focus.stat, line);
+  const baseProj = nbaBaselineProjection(focus, sheetRec, roster);
+  if (!(baseProj > 0)) return null;
+  const isFp = isFantasyStat(focus.stat);
+  const teamRoster = (state.nbaRoster || []).filter(
+    (p) => (!team || String(p.team || "").toUpperCase() === team) && normName(p.name) !== nameKey
+  );
+  const activeParts = [];
+  teamRoster.forEach((p) => {
+    const abs = nbaOnOffAbsence(p.injury);
+    if (!(abs.w > 0.01)) return;
+    const mins = Math.max(p.projMin || 0, p.min || 0);
+    if (mins > 0 && mins < 14) return;
+    const eff = nbaOnOffEffectForStat(p.name, name, team, baseProj, focus.stat);
+    if (!eff) return;
+    activeParts.push({ star: p.name, label: abs.label, deltaW: eff.delta * abs.w });
+  });
+  activeParts.sort((a, b) => Math.abs(b.deltaW) - Math.abs(a.deltaW));
+  let totalDelta = 0;
+  activeParts.forEach((x, i) => { totalDelta += x.deltaW / (1 + 0.45 * i); });
+  const capDown = isFp ? Math.min(12, baseProj * 0.25) : baseProj * 0.25;
+  const capUp = isFp ? Math.min(12, baseProj * 0.35) : baseProj * 0.35;
+  totalDelta = Math.max(-capDown, Math.min(capUp, totalDelta));
+  return {
+    baseProj,
+    adjProj: Math.max(0, baseProj + totalDelta),
+    delta: totalDelta,
+    active: activeParts.length > 0,
+    parts: activeParts.map((x) => `${x.star} (${x.label})`),
+  };
+}
+
 function renderProjectionsChart(focus) {
   if (sportOf(focus) !== "NBA") return "";
   const roster = nbaRosterOf(focus.player);
@@ -1858,32 +1901,39 @@ function renderProjectionsChart(focus) {
   const trueAvgLine = sheetRec?.truePointLine ?? sheetRec?.avgLine ?? null;
   const underdogLine = sheetRec?.underdogLine ?? rosterStat.underdogLine ?? (isFp ? roster?.underdogLine : null);
 
-  const showSeparateStd = stdLine != null && Math.abs(stdLine - line) > 0.01;
+  // On/Off Court projection (baseline moved by absent teammates' on/off effects).
+  const oo = nbaOnOffCourtProjection(focus);
+  const onOffProj = oo && oo.adjProj > 0 ? oo.adjProj : null;
+
+  // The stat line is drawn as a horizontal line across the chart instead of its own bar.
   const bars = [
     { label: "DVP Adj", value: dvpAdjusted },
     { label: "Total Proj", value: totalProjection },
     { label: "Avg Proj", value: avgProjected },
     ...((dvpAdjusted == null && avgProjected == null && trueAvgLine != null) ? [{ label: "True Avg", value: trueAvgLine }] : []),
-    ...(showSeparateStd ? [{ label: "Std Line", value: stdLine, isLine: true }] : []),
-    { label: showSeparateStd ? "Bet Line" : (stdLine != null ? "Std Line" : "Line"), value: line, isLine: true },
+    { label: "On/Off Proj", value: onOffProj },
     { label: "UD Line", value: underdogLine },
   ].filter((b) => b.value != null && Number.isFinite(Number(b.value)));
 
-  if (bars.length < 2) {
+  if (!bars.length) {
     return `<div class="muted">No matching PP+CD projection data for ${escapeHtml(focus.player)} (${escapeHtml(focus.stat || "this stat")}).</div>`;
   }
 
-  const max = Math.max(...bars.map((b) => Number(b.value)), line) * 1.1;
   const trackH = 140;
+  const max = Math.max(...bars.map((b) => Number(b.value)), line) * 1.15;
+  const linePx = Math.max(1, Math.min(trackH - 1, Math.round((line / max) * trackH)));
   const barHtml = bars.map((b) => {
     const v = Number(b.value);
-    const hPx = Math.max(6, Math.round((v / max) * trackH));
-    const favorable = b.isLine ? false : (side === "over" ? v > line : v < line);
-    const cls = b.isLine ? "log-bar" : (favorable ? "log-bar over" : "log-bar under");
-    return `<div class="log-col" title="${escapeHtml(b.label)}: ${v.toFixed(1)}">
-      <div class="log-val ${b.isLine ? "" : (favorable ? "over" : "under")}">${v.toFixed(1)}</div>
+    const hPx = Math.max(3, Math.round((v / max) * trackH));
+    // Color strictly by position vs the line: above = green, below = red, equal = gray.
+    const rel = Math.abs(v - line) < 0.05 ? "push" : (v > line ? "over" : "under");
+    const tip = b.label === "On/Off Proj" && oo
+      ? (oo.active ? `On/Off Court projection: ${v.toFixed(1)} (baseline ${oo.baseProj.toFixed(1)}, ${oo.delta >= 0 ? "+" : ""}${oo.delta.toFixed(1)} from ${oo.parts.join(", ")})` : `On/Off Court projection: ${v.toFixed(1)} (no teammate absences moving it)`)
+      : `${b.label}: ${v.toFixed(1)}`;
+    return `<div class="log-col" title="${escapeHtml(tip)}">
+      <div class="log-val ${rel}">${v.toFixed(1)}</div>
       <div class="log-track">
-        <b class="${cls}" style="height:${hPx}px"></b>
+        <b class="log-bar ${rel}" style="height:${hPx}px"></b>
       </div>
       <div class="log-lab">${escapeHtml(b.label)}</div>
     </div>`;
@@ -1891,15 +1941,23 @@ function renderProjectionsChart(focus) {
 
   const metaBits = [
     escapeHtml(sheetRec?.stat || focus.stat || ""),
-    stdLine != null ? `PP Std Line: <b>${stdLine.toFixed(1)}</b>` : "",
-    totalProjection != null ? `Total Proj: <b>${Number(totalProjection).toFixed(1)}</b>` : "",
+    stdLine != null ? `<span class="proj-meta-bit">PP Std Line: <b>${stdLine.toFixed(1)}</b></span>` : "",
+    Math.abs((stdLine ?? line) - line) > 0.01 ? `<span class="proj-meta-bit">Bet Line: <b>${line.toFixed(1)}</b></span>` : "",
+    totalProjection != null ? `<span class="proj-meta-bit">Total Proj: <b>${Number(totalProjection).toFixed(1)}</b></span>` : "",
+    onOffProj != null ? `<span class="proj-meta-bit">On/Off Proj: <b>${onOffProj.toFixed(1)}</b></span>` : "",
   ].filter(Boolean).join(" · ");
 
-  return `${metaBits ? `<div class="popup-stat" style="margin-bottom:8px">${metaBits}</div>` : ""}
-  <div class="chart-row">
-    <div class="log-bars" style="--slots:${bars.length}">${barHtml}</div>
+  return `${metaBits ? `<div class="popup-stat proj-meta" style="margin-bottom:8px">${metaBits}</div>` : ""}
+  <div class="chart-row proj-chart">
+    <div class="proj-plot">
+      <div class="log-bars proj-bars" style="--slots:${bars.length}">${barHtml}</div>
+      <div class="proj-line-layer" aria-hidden="true">
+        <i class="proj-hline" style="bottom:${linePx}px"></i>
+        <span class="proj-hline-pill" style="bottom:${linePx}px">Line ${line.toFixed(1)}</span>
+      </div>
+    </div>
   </div>
-  <div class="corr-why" style="margin-top:6px">Matched by player + stat type from PP+CD standard lines. Green is on the favorable side of the line for this ${escapeHtml(focus.side || "Over")}.</div>`;
+  <div class="corr-why" style="margin-top:6px">Matched by player + stat type from PP+CD standard lines. Green is above the line. Red is below it.</div>`;
 }
 
 function renderSplitChart(focus, recs, mode) {
