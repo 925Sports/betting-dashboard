@@ -3445,7 +3445,7 @@ function renderCorrStacksHtml() {
       </div>
       <div class="corr-empty-tip">Select 2+ plays in <b>Game Preview</b> (or tap a one-click <b>⚡ Stack</b> button like <b>Stack Underdog</b>) to build a correlated same-game stack here and in My Bets. Any 2+ saved bets from the same game also auto-group here.</div>`;
   }
-  const cards = stacks.map((st) => {
+  const cards = stacks.map((st, stIdx) => {
     const edges = st.legs.map((l) => Number(l.edge)).filter((n) => Number.isFinite(n));
     const avgEdge = edges.length ? (edges.reduce((a, b) => a + b, 0) / edges.length) : null;
     const sumEdge = edges.length ? edges.reduce((a, b) => a + b, 0) : null;
@@ -3474,7 +3474,7 @@ function renderCorrStacksHtml() {
     const ppLegs = st.legs.filter((l) => l.bookKey === "prizepicks");
     const ppLink = ppLegs.length >= 2 ? ppShareLink(ppLegs) : "";
     const whenTxt = st.when ? fmtWhen(st.when) : "";
-    return `<article class="corr-card">
+    return `<article class="corr-card slip-zoomable" data-slip-zoom="corr" data-slip-idx="${stIdx}" title="Click to enlarge this slip">
       <div class="corr-card-head">
         <div>
           <div class="corr-badges">
@@ -3485,7 +3485,10 @@ function renderCorrStacksHtml() {
           <div class="corr-card-title">${escapeHtml(st.label || `Same Game · ${st.legs.length} Legs`)}</div>
           ${whenTxt ? `<div class="corr-card-sub">${escapeHtml(st.sport || "")}${st.sport ? " · " : ""}${escapeHtml(whenTxt)}</div>` : ""}
         </div>
-        ${edgePill}
+        <div class="corr-head-right">
+          ${edgePill}
+          ${SLIP_ZOOM_ICO}
+        </div>
       </div>
       <div class="corr-legs">${legsHtml}</div>
       <div class="corr-card-foot">
@@ -3500,6 +3503,209 @@ function renderCorrStacksHtml() {
     </div>
     <div class="corr-grid">${cards}</div>`;
 }
+
+/* ---- Slip Spotlight: click-to-enlarge Bet Slips cards (video-friendly) ---- */
+const SLIP_ZOOM_ICO = `<span class="slip-zoom-ico" aria-hidden="true" title="Enlarge slip"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg></span>`;
+let slipZoomReturnFocus = null;
+
+function slipZoomEl() {
+  let el = $("slipZoom");
+  if (el) return el;
+  el = document.createElement("div");
+  el.id = "slipZoom";
+  el.className = "slip-zoom";
+  el.hidden = true;
+  el.innerHTML = `<div class="slip-zoom-card" id="slipZoomCard" role="dialog" aria-modal="true" aria-labelledby="slipZoomTitle" tabindex="-1"></div>`;
+  document.body.appendChild(el);
+  el.addEventListener("click", (e) => {
+    if (e.target === el || e.target.closest("[data-slip-zoom-close]")) closeSlipZoom();
+  });
+  return el;
+}
+
+function slipZoomSidePill(side) {
+  const s = String(side || "");
+  const cls = s === "Over" || s === "Yes" ? "over" : (s === "Under" || s === "No" ? "under" : "");
+  return `<span class="sz-side ${cls}">${escapeHtml(s || "—")}</span>`;
+}
+
+function slipZoomEdgePill(edge) {
+  const n = Number(edge);
+  if (!Number.isFinite(n)) return "";
+  return `<span class="sz-edge ${n >= 0 ? "pos" : "neg"}"><small>Edge</small>${n >= 0 ? "+" : ""}${n.toFixed(1)}</span>`;
+}
+
+function slipZoomHead(kicker) {
+  return `<div class="slip-zoom-accent" aria-hidden="true"></div>
+    <div class="slip-zoom-top">
+      <div class="slip-zoom-brand"><span class="slip-zoom-dot" aria-hidden="true"></span><span>NineToFiveSports · +EV Optimizer</span>${kicker ? `<span class="slip-zoom-kicker">${escapeHtml(kicker)}</span>` : ""}</div>
+      <button type="button" class="slip-zoom-x" data-slip-zoom-close aria-label="Close enlarged slip" title="Close (Esc)">&times;</button>
+    </div>`;
+}
+
+function slipZoomCorrHtml(st) {
+  const edges = st.legs.map((l) => Number(l.edge)).filter((n) => Number.isFinite(n));
+  const avgEdge = edges.length ? edges.reduce((a, b) => a + b, 0) / edges.length : null;
+  const sumEdge = edges.length ? edges.reduce((a, b) => a + b, 0) : null;
+  const edgeBadge = avgEdge != null
+    ? `<div class="sz-summary ${avgEdge >= 0 ? "pos" : "neg"}"><span>Avg Edge</span><b>${avgEdge >= 0 ? "+" : ""}${avgEdge.toFixed(1)}</b><i></i><span>Sum</span><b>${sumEdge >= 0 ? "+" : ""}${sumEdge.toFixed(1)}</b></div>`
+    : `<div class="sz-summary"><b>${st.legs.length}</b><span>Legs</span></div>`;
+  const legsHtml = st.legs.map((leg, i) => {
+    const bm = BOOK_BY_KEY[leg.bookKey];
+    const bTag = bm ? bookMark(bm) : (leg.book ? `<span class="gp-pill src">${escapeHtml(leg.book)}</span>` : "");
+    let valPill = "";
+    if (Number.isFinite(Number(leg.edge))) {
+      valPill = slipZoomEdgePill(leg.edge);
+    } else if (leg.pct_to_hit != null && Number.isFinite(Number(leg.pct_to_hit))) {
+      valPill = `<span class="sz-hit"><small>Hit</small>${Number(leg.pct_to_hit).toFixed(1)}%</span>`;
+    }
+    const gm = leg.game && leg.game !== st.game ? `<div class="sz-leg-game">${escapeHtml(leg.game)}</div>` : "";
+    return `<div class="sz-leg">
+      <div class="sz-leg-num">${i + 1}</div>
+      <img class="sz-head" src="${escapeHtml(leg.headshot || FALLBACK_HEAD)}" alt="" onerror="this.src='${FALLBACK_HEAD}'">
+      <div class="sz-leg-main">
+        <div class="sz-leg-player">${escapeHtml(leg.player)}</div>
+        <div class="sz-leg-line">${slipZoomSidePill(leg.side)} <span class="sz-line">${escapeHtml(String(leg.line ?? ""))}</span> <span class="sz-stat">${escapeHtml(leg.stat || "")}</span></div>
+        ${gm}
+      </div>
+      <div class="sz-leg-right">
+        ${bTag}
+        ${leg.price != null ? `<span class="sz-price">${escapeHtml(String(leg.price))}</span>` : ""}
+        ${valPill}
+      </div>
+    </div>`;
+  }).join("");
+  const ppLegs = st.legs.filter((l) => l.bookKey === "prizepicks");
+  const ppLink = ppLegs.length >= 2 ? ppShareLink(ppLegs) : "";
+  const whenTxt = st.when ? fmtWhen(st.when) : "";
+  return `${slipZoomHead("Correlated Slip")}
+    <div class="slip-zoom-hero">
+      <div class="sz-hero-main">
+        <div class="sz-badges">
+          <span class="corr-badge-game">${escapeHtml(st.game || "Same Game")}</span>
+          <span class="corr-badge-plat">${escapeHtml(st.platform || "Stack")}</span>
+          ${st.auto ? `<span class="corr-badge-auto">Auto-Grouped</span>` : ""}
+        </div>
+        <h2 class="sz-title" id="slipZoomTitle">${escapeHtml(st.label || `Same Game · ${st.legs.length} Legs`)}</h2>
+        <div class="sz-sub">${[st.sport, whenTxt, `${st.legs.length} leg${st.legs.length === 1 ? "" : "s"}`].filter(Boolean).map((t) => escapeHtml(String(t))).join(" · ")}</div>
+      </div>
+      ${edgeBadge}
+    </div>
+    <div class="sz-legs">${legsHtml}</div>
+    <div class="slip-zoom-foot">
+      ${ppLink ? `<a class="slip-cta sz-cta" href="${escapeHtml(ppLink)}" target="_blank" rel="noopener">Open PrizePicks Slip →</a>` : `<span class="sz-foot-note">${st.legs.length} correlated legs${st.platform ? ` · ${escapeHtml(st.platform)}` : ""}</span>`}
+      <button type="button" class="sz-close-btn" data-slip-zoom-close>Close</button>
+    </div>`;
+}
+
+function slipZoomComboHtml(c, idx) {
+  const gameKeys = c.combo.map((x) => gameKeyOf(x.r)).filter(Boolean);
+  const hasSameGame = new Set(gameKeys).size < gameKeys.length;
+  const href = ppShareLink(c.combo.map((x) => x.r));
+  const missing = c.combo.filter((x) => !findPpId(x.r)).map((x) => x.r.player);
+  const cta = href
+    ? `<a class="slip-cta sz-cta" href="${escapeHtml(href)}" target="_blank" rel="noopener">Open PrizePicks Slip →</a>`
+    : `<span class="sz-foot-note">${ppCatalogPending ? "Loading projection id…" : missing.length ? `Missing projection id: ${escapeHtml(missing.join(", "))}` : "No projection id"}</span>`;
+  const cls = c.edge >= 0 ? "pos" : "neg";
+  const legsHtml = c.combo.map((x, i) => {
+    const gm = x.r.game || (typeof matchup === "function" ? matchup(x.r) : "") || "";
+    return `<div class="sz-leg">
+      <div class="sz-leg-num">${i + 1}</div>
+      <img class="sz-head" src="${escapeHtml(x.r.headshot || FALLBACK_HEAD)}" alt="" onerror="this.src='${FALLBACK_HEAD}'">
+      <div class="sz-leg-main">
+        <div class="sz-leg-player">${escapeHtml(x.r.player)}</div>
+        <div class="sz-leg-line">${slipZoomSidePill(x.r.side)} <span class="sz-line">${escapeHtml(String(slipLine(x.r) ?? ""))}</span> <span class="sz-stat">${escapeHtml(x.r.stat || "")}</span></div>
+        ${gm ? `<div class="sz-leg-game">${escapeHtml(gm)}</div>` : ""}
+      </div>
+      <div class="sz-leg-right">
+        <span class="sz-hit"><small>Hit</small>${(x.p * 100).toFixed(1)}%</span>
+      </div>
+    </div>`;
+  }).join("");
+  return `${slipZoomHead("PrizePicks Combo")}
+    <div class="slip-zoom-hero">
+      <div class="sz-hero-main">
+        <div class="sz-badges">
+          <span class="corr-badge-plat">#${idx + 1} · ${state.slipSize}-Pick ${escapeHtml(c.pay.label)}</span>
+          ${hasSameGame ? `<span class="corr-badge-game">Same-Game Correlated</span>` : ""}
+          <span class="corr-badge-game">PrizePicks</span>
+        </div>
+        <h2 class="sz-title" id="slipZoomTitle">${state.slipSize}-Pick PrizePicks Slip · ${escapeHtml(c.pay.label)}</h2>
+        <div class="sz-sub">Rank #${idx + 1} · ${c.combo.length} legs · Break-even ${(c.pay.be * 100).toFixed(1)}%</div>
+      </div>
+      <div class="sz-summary ${cls}"><span>Edge</span><b>${c.edge >= 0 ? "+" : ""}${c.edge.toFixed(1)}%</b></div>
+    </div>
+    <div class="sz-legs">${legsHtml}</div>
+    <div class="sz-metrics">
+      <div><span>Cash %</span><b>${c.cash.toFixed(1)}%</b></div>
+      <div><span>Break-Even</span><b>${(c.pay.be * 100).toFixed(1)}%</b></div>
+      <div><span>Edge</span><b class="${cls}">${c.edge >= 0 ? "+" : ""}${c.edge.toFixed(1)}%</b></div>
+      <div><span>Payout</span><b>${escapeHtml(c.pay.label)}</b></div>
+    </div>
+    <div class="slip-zoom-foot">
+      ${cta}
+      <button type="button" class="sz-close-btn" data-slip-zoom-close>Close</button>
+    </div>`;
+}
+
+function openSlipZoom(kind, idx) {
+  let html = "";
+  if (kind === "corr") {
+    const st = getDisplayCorrStacks()[idx];
+    if (!st) return;
+    html = slipZoomCorrHtml(st);
+  } else if (kind === "combo") {
+    const c = slipCombos(state.slipSize)[idx];
+    if (!c) return;
+    html = slipZoomComboHtml(c, idx);
+  } else return;
+  const el = slipZoomEl();
+  const card = $("slipZoomCard");
+  card.innerHTML = html;
+  // Keep the footer pinned below a separately scrolling body so it never covers legs.
+  const foot = card.querySelector(".slip-zoom-foot");
+  const body = document.createElement("div");
+  body.className = "slip-zoom-scroll";
+  while (card.firstChild && card.firstChild !== foot) body.appendChild(card.firstChild);
+  card.insertBefore(body, foot || null);
+  card.dataset.kind = kind;
+  slipZoomReturnFocus = document.activeElement;
+  el.hidden = false;
+  document.body.classList.add("slip-zoom-open");
+  card.scrollTop = 0;
+  const sc = card.querySelector(".slip-zoom-scroll");
+  if (sc) sc.scrollTop = 0;
+  requestAnimationFrame(() => { el.classList.add("in"); card.focus({ preventScroll: true }); });
+}
+
+function closeSlipZoom() {
+  const el = $("slipZoom");
+  if (!el || el.hidden) return;
+  el.hidden = true;
+  el.classList.remove("in");
+  document.body.classList.remove("slip-zoom-open");
+  try { if (slipZoomReturnFocus) slipZoomReturnFocus.focus({ preventScroll: true }); } catch (_) {}
+  slipZoomReturnFocus = null;
+}
+
+function slipZoomIsOpen() {
+  const el = $("slipZoom");
+  return !!(el && !el.hidden);
+}
+
+document.addEventListener("click", (e) => {
+  const card = e.target.closest(".slip-zoomable[data-slip-zoom]");
+  if (!card) return;
+  if (e.target.closest("button, a, input, select, textarea, label")) return;
+  if (window.getSelection && String(window.getSelection()).length > 0) return;
+  openSlipZoom(card.dataset.slipZoom, Number(card.dataset.slipIdx));
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && slipZoomIsOpen()) {
+    e.stopPropagation();
+    closeSlipZoom();
+  }
+}, true);
 
 function createCorrelatedStackFromLegs(legs, opts) {
   const clean = (legs || []).filter((l) => l && l.player);
@@ -3693,13 +3899,16 @@ function renderSlip() {
         <div><b>${escapeHtml(x.r.player)}</b> ${sideTag(x.r.side)} <span class="line-num">${slipLine(x.r) ?? ""}</span> ${escapeHtml(x.r.stat)}</div>
         <span class="gp-price-pill">${(x.p * 100).toFixed(1)}%</span>
       </div>`).join("");
-      return `<article class="slip-combo-card ${c.edge >= 0 ? "ev-pos" : ""}">
+      return `<article class="slip-combo-card slip-zoomable ${c.edge >= 0 ? "ev-pos" : ""}" data-slip-zoom="combo" data-slip-idx="${idx}" title="Click to enlarge this slip">
         <div class="slip-combo-head">
           <div class="slip-combo-badges">
             <span class="corr-badge-plat">#${idx + 1} · ${state.slipSize}-Pick ${c.pay.label}</span>
             ${hasSameGame ? `<span class="corr-badge-game">Same-Game Correlated</span>` : ""}
           </div>
-          <span class="pct ${cls}">${c.edge >= 0 ? "+" : ""}${c.edge.toFixed(1)}%</span>
+          <div class="corr-head-right">
+            <span class="pct ${cls}">${c.edge >= 0 ? "+" : ""}${c.edge.toFixed(1)}%</span>
+            ${SLIP_ZOOM_ICO}
+          </div>
         </div>
         <div class="slip-combo-legs">${legsHtml}</div>
         <div class="slip-metrics">
@@ -9041,7 +9250,7 @@ $("popup")?.addEventListener("click", (e) => {
   $("popupCard")?.querySelectorAll("[data-pop-tab]").forEach((b) => b.classList.toggle("on", b === tab));
   $("popupCard")?.querySelectorAll("[data-pop-pane]").forEach((p) => { p.hidden = p.dataset.popPane !== name; });
 });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePopup(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !slipZoomIsOpen()) closePopup(); });
 
 // Mobile filter toggle
 if (window.innerWidth <= 800) {
