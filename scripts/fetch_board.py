@@ -429,6 +429,78 @@ def lambda_from_cdf(k: int, p: float) -> float:
     return (lo + hi) / 2.0
 
 
+EXACT_LINE_TOL = 0.01
+
+
+def exact_line_match(a, b) -> bool:
+    """True when two lines are the same number (within 0.01) or either is missing."""
+    x = base.to_float(a)
+    y = base.to_float(b)
+    if x is None or y is None:
+        return True
+    return abs(float(x) - float(y)) <= EXACT_LINE_TOL
+
+
+def drop_mismatched_pp(rows):
+    """A PrizePicks offer copied onto a sportsbook alternate-line row (same PP id / line,
+    different row line) makes that alt row look like the PP bet and carries the alt
+    line's hit %. Drop the copied offer when the real PP-line row already carries it."""
+    carriers = defaultdict(list)
+    for r in rows:
+        pp = (r.get("dfs") or {}).get("prizepicks")
+        if not pp:
+            continue
+        pp_line = pp.get("line") if pp.get("line") is not None else r.get("line")
+        if exact_line_match(pp_line, r.get("line")):
+            carriers[(norm_name(r.get("player") or ""), norm_stat(r.get("stat") or ""), r.get("side"), line_key(pp_line))].append(r)
+    dropped = 0
+    demoted_ids = set()
+    for r in rows:
+        dfs = r.get("dfs") or {}
+        pp = dfs.get("prizepicks")
+        if not pp:
+            continue
+        pp_line = pp.get("line") if pp.get("line") is not None else r.get("line")
+        row_line = base.to_float(r.get("line"))
+        if row_line is not None and row_line <= 0 and "fantasy" not in str(r.get("stat") or "").lower():
+            # Bogus / zero line rows never grade a DFS offer.
+            if base.to_float(pp_line) is not None and base.to_float(pp_line) > 0:
+                del dfs["prizepicks"]
+                dropped += 1
+            continue
+        if exact_line_match(pp_line, r.get("line")):
+            continue
+        key = (norm_name(r.get("player") or ""), norm_stat(r.get("stat") or ""), r.get("side"), line_key(pp_line))
+        if not carriers.get(key):
+            continue
+        pid = str(pp.get("id") or r.get("pp_id") or "")
+        if pid.isdigit():
+            demoted_ids.add((pid, norm_name(r.get("player") or ""), norm_stat(r.get("stat") or "")))
+        del dfs["prizepicks"]
+        dropped += 1
+        if (r.get("pp_tier") or "Standard") == "Standard":
+            # This row's number is a sportsbook alternate, not the PrizePicks line.
+            r["pp_tier"] = "Alternate"
+            r["is_alternate"] = True
+    # The real PP-line row may have been demoted to Alternate because the copied
+    # alt-line row won the "Standard" slot. Give Standard back to the PP-line row.
+    restored = 0
+    for r in rows:
+        pp = (r.get("dfs") or {}).get("prizepicks")
+        if not pp or r.get("pp_tier") != "Alternate":
+            continue
+        pp_line = pp.get("line") if pp.get("line") is not None else r.get("line")
+        if not exact_line_match(pp_line, r.get("line")):
+            continue
+        pid = str(pp.get("id") or r.get("pp_id") or "")
+        if (pid, norm_name(r.get("player") or ""), norm_stat(r.get("stat") or "")) in demoted_ids:
+            r["pp_tier"] = "Standard"
+            r["is_alternate"] = False
+            restored += 1
+    print(f"Dropped {dropped} PrizePicks offers copied onto mismatched alt-line rows; restored {restored} Standard PP-line rows")
+    return rows
+
+
 def consensus_half_line(row) -> float | None:
     """Prefer a .5 sportsbook line next to the PrizePicks number."""
     pp = base.to_float(row.get("line"))
@@ -717,7 +789,8 @@ def apply_ud(row, ud_list):
             row["pct_ud"] = sane_pct(nv)
         elif "fantasy" in str(u.get("stat") or "").lower():
             row["pct_ud"] = estimate_fantasy_ud(row, u.get("line"))
-        elif row.get("pct_to_hit") is not None:
+        elif row.get("pct_to_hit") is not None and exact_line_match(u.get("line"), row.get("line")):
+            # Only borrow this row's hit % when the Underdog line is the same number.
             row["pct_ud"] = sane_pct(row.get("pct_to_hit"))
         return True
     return False
@@ -1973,6 +2046,7 @@ def build_sport(label, sheet_url, game_url, pp_url, ud_url, out_name):
     rows = base.build_dashboard_rows(raw, games) if raw else []
     rows = enrich_props(rows, load_pp(pp_url), load_ud(ud_url), label)
     rows = link_combo_books(rows)
+    rows = drop_mismatched_pp(rows)
     for row in rows:
         row["sport"] = label
         g = games.get(base.game_key(row.get("away_team"), row.get("home_team")))

@@ -4468,3 +4468,13 @@ body.video-mode .vm-slip { display: block; }
   body.video-mode:not([data-cam-corner="off"]) #betsPanel,
   body.video-mode:not([data-cam-corner="off"]) #volumeWrap { padding-bottom: calc(var(--vm-safe-h) + 20px); }
 }
+
+
+/* Implied American odds next to exchange cent prices (Volume / Movers). */
+.px-amer { white-space: nowrap; font-weight: 500; opacity: 0.85; }
+@media (max-width: 560px) {
+  #volumeWrap td.price .px-amer,
+  #moversContent td.price .px-amer { display: block; font-size: 11px; }
+  #volumeWrap table th,
+  #volumeWrap table td { padding-left: 5px; padding-right: 5px; }
+}

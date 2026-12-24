@@ -191,6 +191,67 @@ function ppLineMismatch(row) {
   return Number.isFinite(ppl) && Number.isFinite(rl) && Math.abs(ppl - rl) > 0.01;
 }
 
+// Line-match guard for cached data: PrizePicks offers copied onto sportsbook
+// alternate-line rows (same PP id/line, different row line) made those alt rows show
+// as the PP bet with the alt line's inflated hit %. Drop the copied offer when the
+// real PP-line row already carries it, and give Standard back to that PP-line row.
+const EXACT_LINE_TOL = 0.01;
+function sameExactLine(a, b) {
+  const x = Number(a);
+  const y = Number(b);
+  if (a == null || b == null || a === "" || b === "" || !Number.isFinite(x) || !Number.isFinite(y)) return true;
+  return Math.abs(x - y) <= EXACT_LINE_TOL;
+}
+function dfsOfferAtRowLine(row) {
+  const dfs = row?.dfs || {};
+  return Object.values(dfs).some((o) => o && (o.line == null || sameExactLine(o.line, row.line)));
+}
+function repairMismatchedPpRows(props) {
+  if (!Array.isArray(props) || !props.length) return props;
+  const nkey = (r) => `${normName(r.player)}|${normName(r.stat)}|${r.side || ""}`;
+  const carriers = new Map();
+  props.forEach((r) => {
+    const pp = r?.dfs?.prizepicks;
+    if (!pp) return;
+    const ppLine = pp.line ?? r.line;
+    if (!sameExactLine(ppLine, r.line)) return;
+    const k = `${nkey(r)}|${Number(ppLine)}`;
+    if (!carriers.has(k)) carriers.set(k, []);
+    carriers.get(k).push(r);
+  });
+  const demoted = new Set();
+  props.forEach((r) => {
+    const pp = r?.dfs?.prizepicks;
+    if (!pp) return;
+    const ppLine = pp.line ?? r.line;
+    if (sameExactLine(ppLine, r.line)) return;
+    const k = `${nkey(r)}|${Number(ppLine)}`;
+    if (!carriers.has(k)) return;
+    const pid = String(pp.id || r.pp_id || "");
+    if (/^\d+$/.test(pid)) demoted.add(`${pid}|${normName(r.player)}|${normName(r.stat)}`);
+    delete r.dfs.prizepicks;
+    if ((r.pp_tier || "Standard") === "Standard") {
+      // This row's number is a sportsbook alternate, not the PrizePicks line.
+      r.pp_tier = "Alternate";
+      r.is_alternate = true;
+    }
+  });
+  if (demoted.size) {
+    props.forEach((r) => {
+      const pp = r?.dfs?.prizepicks;
+      if (!pp || r.pp_tier !== "Alternate") return;
+      const ppLine = pp.line ?? r.line;
+      if (!sameExactLine(ppLine, r.line)) return;
+      const pid = String(pp.id || r.pp_id || "");
+      if (demoted.has(`${pid}|${normName(r.player)}|${normName(r.stat)}`)) {
+        r.pp_tier = "Standard";
+        r.is_alternate = false;
+      }
+    });
+  }
+  return props;
+}
+
 function isNoveltyNoUnder(row) {
   const side = String(row?.side || "");
   if (side !== "No" && side !== "Under") return false;
@@ -762,6 +823,8 @@ function hitPct(row) {
     }
     const nv = bookNoVig(row);
     if (nv != null) return nv;
+    const udLine = row.dfs?.underdog?.line;
+    if (udLine != null && !sameExactLine(udLine, row.line)) return null;
     if (row.pct_ud != null && Number(row.pct_ud) !== 50) return row.pct_ud;
     if (row.pct_to_hit != null && Number(row.pct_to_hit) !== 50) return row.pct_to_hit;
   }
@@ -773,6 +836,11 @@ function hitPct(row) {
     const fair = exchangeFair(row, state.view);
     if (fair != null) return fair;
     return null;
+  }
+  if (state.view === "pp" || state.view === "ev" || state.view === "pick6") {
+    const bk = state.view === "pick6" ? "pick6" : "prizepicks";
+    const bl = row.dfs?.[bk]?.line;
+    if (bl != null && !sameExactLine(bl, row.line) && !isFantasyStat(row.stat)) return null;
   }
   return row.pct_to_hit;
 }
@@ -2300,6 +2368,20 @@ function centsToAmerican(cents) {
   return Math.round(100 * (1 - p) / p);
 }
 
+// Implied American odds for an exchange contract price in cents (58.5¢ -> -141, 39¢ -> +156).
+function centsImpliedAmerican(cents) {
+  if (cents == null || cents === "") return null;
+  const p = Number(cents) / 100;
+  if (!Number.isFinite(p) || !(p > 0 && p < 1)) return null;
+  return p >= 0.5 ? -Math.round((p / (1 - p)) * 100) : Math.round(((1 - p) / p) * 100);
+}
+function centsWithAmerican(cents, digits) {
+  if (cents == null || cents === "" || !Number.isFinite(Number(cents))) return "—";
+  const txt = (digits != null ? Number(cents).toFixed(digits) : String(cents)) + "¢";
+  const amer = centsImpliedAmerican(cents);
+  return amer == null ? txt : `${txt} <span class="px-amer">(${american(amer)})</span>`;
+}
+
 function kalshiThreshold(title) {
   const t = String(title || "");
   const plus = t.match(/(\d+(?:\.\d+)?)\s*\+/);
@@ -2871,6 +2953,7 @@ function applyFilters(rows) {
     if (state.view === "betr" && !pickemQuote(r, "betr")) return false;
     if (state.view === "ev") {
       if (!hasAnyDfs(r) || ppLineMismatch(r)) return false;
+      if (!isFantasyStat(r.stat) && !dfsOfferAtRowLine(r)) return false;
       const p = hitPct(r);
       if (p == null || p < be) return false;
     }
@@ -4562,7 +4645,7 @@ function renderVolume() {
     <td>${i + 1}</td>
     <td><div class="player"><span class="vol-src-tag ${srcCls}">${srcLbl}</span><a class="mkt-link" href="${escapeHtml(m.url || "#")}" target="_blank" rel="noopener">${escapeHtml(m.title || m.ticker || "")}<span class="ext-arr">↗</span></a></div>
       <div class="game">${escapeHtml((m.kind || "").toUpperCase())} · ${escapeHtml((m.subtitle || "").slice(0, 44))}</div></td>
-    <td class="price">${m.implied != null ? m.implied + "¢" : "—"}</td>
+    <td class="price">${centsWithAmerican(m.implied)}</td>
     <td>${volBadgeHtml(m.dollar, { bucket: m.bucket, showTier: true })}</td>
     <td>${m.pct_event != null ? m.pct_event + "%" : "—"}</td>
     <td>${m.pct_slate != null ? m.pct_slate + "%" : "—"}</td>
@@ -5884,7 +5967,7 @@ function previewKalshi(sample) {
           <thead><tr><th>Market</th><th>Yes ¢</th><th>$ traded</th><th>24h $</th></tr></thead>
           <tbody>${pmGame.map((m) => `<tr>
             <td><a class="mkt-link" href="${escapeHtml(polymarketUrl(m))}" target="_blank" rel="noopener">${escapeHtml((m.title || "").slice(0, 64))}<span class="ext-arr">↗</span></a></td>
-            <td>${m.implied != null ? m.implied + "¢" : "—"}</td>
+            <td class="price">${centsWithAmerican(m.implied)}</td>
             <td>${volBadgeHtml(m.dollar, { bucket: m.bucket, showTier: true })}</td>
             <td>${moneyShort(m.dollar_24h) || "—"}</td>
           </tr>`).join("")}</tbody>
@@ -10529,6 +10612,7 @@ async function loadData(opts = {}) {
       },
     };
     bootMark("slate");
+    repairMismatchedPpRows(state.data.props || []);
     state.liveProps = (state.data.props || []).filter((r) => !hasStarted(r.commence_time));
     restoreSlip();
     pruneExpiredBets({ useActiveGames: true });
@@ -10546,6 +10630,7 @@ async function loadData(opts = {}) {
     injectFantasyFromSheet(state.data.props || []).then((enriched) => {
       if (gen !== loadGen || !Array.isArray(enriched)) return;
       state.data.props = enriched;
+      repairMismatchedPpRows(state.data.props || []);
       state.liveProps = (state.data.props || []).filter((r) => !hasStarted(r.commence_time));
       render(true);
     }).catch(() => {});
@@ -11158,7 +11243,7 @@ function renderMovers() {
       return `<tr>
         <td><div class="player"><span class="vol-src-tag ${srcCls}">${srcLbl}</span><a class="mkt-link" href="${escapeHtml(link)}" target="_blank" rel="noopener">${escapeHtml(m.title || "")}<span class="ext-arr">↗</span></a></div>
           <div class="game">${escapeHtml((m.kind || "").toUpperCase())}${m.subtitle ? ` · ${escapeHtml(String(m.subtitle).slice(0, 48))}` : ""}</div></td>
-        <td class="price">${m.implied != null ? m.implied + "¢" : "—"}</td>
+        <td class="price">${centsWithAmerican(m.implied)}</td>
         <td><span class="move-pill mv-vol">+${moneyShort(surgeAmt) || "$" + Math.round(surgeAmt)}</span></td>
         <td>${volBadgeHtml(m.dollar, { bucket: m.bucket || "game", showTier: false })}</td>
       </tr>`;
@@ -12011,7 +12096,7 @@ document.addEventListener("keydown", (e) => {
     </section>`;
   }
   function vmVolRowHtml(m) {
-    const px = m.implied != null && Number.isFinite(Number(m.implied)) ? `${Number(m.implied).toFixed(1)}¢` : "";
+    const px = m.implied != null && Number.isFinite(Number(m.implied)) ? centsWithAmerican(m.implied, 1) : "";
     const tag = m.src === "polymarket" ? `<span class="vol-src-tag pm">PM</span>` : `<span class="vol-src-tag kal">KAL</span>`;
     const title = m.url ? `<a class="vm-vol-title mkt-link" href="${escapeHtml(m.url)}" target="_blank" rel="noopener">${escapeHtml(m.title)}</a>` : `<span class="vm-vol-title">${escapeHtml(m.title)}</span>`;
     return `<div class="vm-vol-row">${tag}${title}<span class="vm-vol-px">${px}</span><b class="vm-vol-d">${escapeHtml(moneyShort(m.dollar) || "$" + Math.round(m.dollar))}</b>${m.url ? `<a class="vm-vol-open" href="${escapeHtml(m.url)}" target="_blank" rel="noopener" title="Open market">↗</a>` : ""}</div>`;
