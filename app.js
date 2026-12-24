@@ -975,6 +975,8 @@ function pctClass(pct) {
 
 function edgeClass(edge) {
   if (edge == null) return "pct";
+  if (edge >= 5) return "pct elite";
+  if (edge >= 2.5) return "pct strong";
   if (edge >= 0) return "pct good";
   if (edge >= -2) return "pct ok";
   return "pct bad";
@@ -2339,6 +2341,111 @@ function kalshiOffer(row) {
   };
 }
 
+const _kalshiVolCache = new Map();
+let _kalshiVolStamp = -1;
+
+function rowKalshiVol(row) {
+  if (!row || !state.kalshiByFull || !state.kalshiByFull.size) return null;
+  const stamp = state.kalshiIndexStamp || 0;
+  if (stamp !== _kalshiVolStamp) {
+    _kalshiVolCache.clear();
+    _kalshiVolStamp = stamp;
+  }
+  const line = Number(displayLine(row) ?? row.line);
+  const player = nameKey(row.player);
+  const kind = kalshiKind(row.stat);
+  if (!player || !kind || !Number.isFinite(line)) return null;
+  const cKey = `${player}|${kind}|${line.toFixed(2)}`;
+  if (_kalshiVolCache.has(cKey)) return _kalshiVolCache.get(cKey);
+  const last = player.split(" ").pop();
+  const list = state.kalshiByFull.get(player)
+    || ((last && (state.kalshiByLast?.get(last) || []).length === 1) ? state.kalshiByLast.get(last) : [])
+    || [];
+  if (!list.length) {
+    _kalshiVolCache.set(cKey, null);
+    return null;
+  }
+  const statHits = list.filter((m) => {
+    const mk = m.kind || kalshiKind(m.title);
+    return mk === kind && Number(m.dollar || 0) > 0;
+  });
+  if (!statHits.length) {
+    _kalshiVolCache.set(cKey, null);
+    return null;
+  }
+  const exactHits = statHits.filter((m) => {
+    const cl = kalshiThreshold(m.title);
+    return cl != null && Math.abs(cl - line) <= 0.05;
+  });
+  const pool = statHits.reduce((s, x) => s + (Number(x.dollar) || 0), 0);
+  if (exactHits.length) {
+    exactHits.sort((a, b) => (b.dollar || 0) - (a.dollar || 0));
+    const m = exactHits[0];
+    const dollar = Number(m.dollar || 0);
+    const res = {
+      dollar,
+      dollar_24h: Number(m.dollar_24h || 0),
+      oi: Number(m.oi || 0),
+      vol_pct: volShare(dollar, pool || m.event_dollar),
+      exact: true,
+      count: exactHits.length,
+      title: m.title || "",
+    };
+    _kalshiVolCache.set(cKey, res);
+    return res;
+  }
+  statHits.sort((a, b) => (b.dollar || 0) - (a.dollar || 0));
+  const m = statHits[0];
+  const res = {
+    dollar: pool,
+    dollar_24h: statHits.reduce((s, x) => s + (Number(x.dollar_24h) || 0), 0),
+    oi: statHits.reduce((s, x) => s + (Number(x.oi) || 0), 0),
+    vol_pct: null,
+    exact: false,
+    count: statHits.length,
+    title: m.title || "",
+  };
+  _kalshiVolCache.set(cKey, res);
+  return res;
+}
+
+function volTier(dollar, bucket) {
+  const n = Number(dollar || 0);
+  if (!Number.isFinite(n) || n <= 0) return null;
+  if (bucket === "game") {
+    if (n >= 25000) return "hot";
+    if (n >= 2500) return "mid";
+    return "low";
+  }
+  if (n >= 500) return "hot";
+  if (n >= 50) return "mid";
+  return "low";
+}
+
+function volBadgeHtml(dollar, opts = {}) {
+  const n = Number(dollar || 0);
+  if (!Number.isFinite(n) || n <= 0) return `<span class="muted">—</span>`;
+  const tier = volTier(n, opts.bucket);
+  const label = moneyShort(n) || ("$" + Math.round(n));
+  const tierTxt = tier === "hot" ? "High" : tier === "mid" ? "Active" : "Light";
+  const pctPart = opts.pct != null && opts.pct > 0 ? `<small>${opts.pct}%</small>` : "";
+  const tierTag = tier === "hot" ? `<span class="vol-dot" aria-hidden="true"></span>` : "";
+  const tip = `Kalshi ${tierTxt} volume: ${label}${opts.pct != null ? ` (${opts.pct}% of market)` : ""}`;
+  return `<span class="vol-badge ${tier}" title="${escapeHtml(tip)}">${tierTag}${escapeHtml(label)}${pctPart}</span>`;
+}
+
+function confidenceCueHtml(row, { edge, sig, kv } = {}) {
+  const e = Number(edge);
+  const d = Number(kv?.dollar || 0);
+  if (Number.isFinite(e) && e >= 1.5 && d >= 500) {
+    return `<span class="conf-cue hi" title="High Kalshi liquidity (${escapeHtml(moneyShort(d))}) + strong +${e.toFixed(1)} edge">High Vol +EV</span>`;
+  }
+  if (sig && d >= 50) {
+    return `<span class="conf-cue" title="All signals agree with active Kalshi volume (${escapeHtml(moneyShort(d))})">Vol Confirmed</span>`;
+  }
+  return "";
+}
+
 function yesNoMarket(stat) {
   return /anytime|1st td|first td|first goal|double-double|triple-double|to score/i.test(String(stat || ""));
 }
@@ -2547,6 +2654,7 @@ function sortRows(rows) {
     let vb = b[state.sortKey];
     if (state.sortKey === "ev") { va = rowEdge(a); vb = rowEdge(b); }
     if (state.sortKey === "pct_to_hit") { va = hitPct(a); vb = hitPct(b); }
+    if (state.sortKey === "kalshi_vol") { va = rowKalshiVol(a)?.dollar ?? null; vb = rowKalshiVol(b)?.dollar ?? null; }
     if (va == null && vb == null) return 0;
     if (va == null) return 1;
     if (vb == null) return -1;
@@ -2761,6 +2869,20 @@ function renderBookPicks() {
   if (cnt) cnt.textContent = String(state.booksOn.size);
 }
 
+function syncSortIndicators() {
+  const sel = $("sortSelect");
+  if (sel) {
+    const valid = [...sel.options].some((o) => o.value === state.sortKey);
+    if (valid && sel.value !== state.sortKey) sel.value = state.sortKey;
+  }
+  $("headrow")?.querySelectorAll("th[data-key]").forEach((th) => {
+    const active = th.dataset.key === state.sortKey;
+    th.classList.toggle("sort-active", active);
+    th.classList.toggle("sort-asc", active && state.sortDir === "asc");
+    th.classList.toggle("sort-desc", active && state.sortDir !== "asc");
+  });
+}
+
 function renderHead() {
   const fixed = `
     <th data-key="player">Player</th>
@@ -2769,6 +2891,7 @@ function renderHead() {
     <th data-key="pp_tier">Tier</th>
     <th data-key="pct_to_hit">% to Hit</th>
     <th data-key="ev">Edge</th>
+    <th data-key="kalshi_vol" title="Kalshi traded volume (click to sort)">Vol</th>
     <th>Best</th>`;
   const books = visibleBooks().map((b) =>
     `<th data-book="${b.key}">${bookMark(b)}</th>`
@@ -2785,6 +2908,7 @@ function renderHead() {
       render();
     });
   });
+  syncSortIndicators();
 }
 
 function tierBadge(row) {
@@ -3016,7 +3140,7 @@ function gameBestEdge(g, k) {
 }
 function headshotTag(url) {
   const src = url || FALLBACK_HEAD;
-  return `<img class="headshot" src="${escapeHtml(src)}" alt="" referrerpolicy="no-referrer" onerror="if(this.dataset.fb)return;this.dataset.fb=1;this.src='${FALLBACK_HEAD}'" />`;
+  return `<img class="headshot" src="${escapeHtml(src)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="if(this.dataset.fb)return;this.dataset.fb=1;this.src='${FALLBACK_HEAD}'" />`;
 }
 function ppId(row) {
   const raw = String(row?.pp_id || row?.dfs?.prizepicks?.id || "").trim();
@@ -3517,7 +3641,7 @@ function renderCorrStacksHtml() {
         : (leg.pct_to_hit != null ? `<span class="gp-price-pill">${Number(leg.pct_to_hit).toFixed(1)}%</span>` : "");
       return `<div class="corr-leg-row">
         <div class="corr-leg-left">
-          <img src="${escapeHtml(leg.headshot || FALLBACK_HEAD)}" alt="" onerror="this.src='${FALLBACK_HEAD}'">
+          <img src="${escapeHtml(leg.headshot || FALLBACK_HEAD)}" alt="" loading="lazy" decoding="async" onerror="this.src='${FALLBACK_HEAD}'">
           <button type="button" class="player-btn" data-player="${escapeHtml(leg.player)}" data-eid="${escapeHtml(leg.event_id || "")}" data-market="${escapeHtml(leg.market || "")}" data-side="${escapeHtml(leg.side || "")}" data-line="${escapeHtml(String(leg.line ?? ""))}">${escapeHtml(leg.player)}</button>
           ${sideTag(leg.side)} <span class="line-num">${leg.line ?? ""}</span> <span>${escapeHtml(leg.stat)}</span>
         </div>
@@ -3619,7 +3743,7 @@ function slipZoomCorrHtml(st) {
     const gm = leg.game && leg.game !== st.game ? `<div class="sz-leg-game">${escapeHtml(leg.game)}</div>` : "";
     return `<div class="sz-leg">
       <div class="sz-leg-num">${i + 1}</div>
-      <img class="sz-head" src="${escapeHtml(leg.headshot || FALLBACK_HEAD)}" alt="" onerror="this.src='${FALLBACK_HEAD}'">
+      <img class="sz-head" src="${escapeHtml(leg.headshot || FALLBACK_HEAD)}" alt="" loading="lazy" decoding="async" onerror="this.src='${FALLBACK_HEAD}'">
       <div class="sz-leg-main">
         <div class="sz-leg-player">${escapeHtml(leg.player)}</div>
         <div class="sz-leg-line">${slipZoomSidePill(leg.side)} <span class="sz-line">${escapeHtml(String(leg.line ?? ""))}</span> <span class="sz-stat">${escapeHtml(leg.stat || "")}</span></div>
@@ -3668,7 +3792,7 @@ function slipZoomComboHtml(c, idx) {
     const gm = x.r.game || (typeof matchup === "function" ? matchup(x.r) : "") || "";
     return `<div class="sz-leg">
       <div class="sz-leg-num">${i + 1}</div>
-      <img class="sz-head" src="${escapeHtml(x.r.headshot || FALLBACK_HEAD)}" alt="" onerror="this.src='${FALLBACK_HEAD}'">
+      <img class="sz-head" src="${escapeHtml(x.r.headshot || FALLBACK_HEAD)}" alt="" loading="lazy" decoding="async" onerror="this.src='${FALLBACK_HEAD}'">
       <div class="sz-leg-main">
         <div class="sz-leg-player">${escapeHtml(x.r.player)}</div>
         <div class="sz-leg-line">${slipZoomSidePill(x.r.side)} <span class="sz-line">${escapeHtml(String(slipLine(x.r) ?? ""))}</span> <span class="sz-stat">${escapeHtml(x.r.stat || "")}</span></div>
@@ -3897,7 +4021,7 @@ function renderSlip() {
       const pct = slipProb(r);
       const gm = r.game || matchup(r) || "";
       return `<div class="slip-leg">
-        <img src="${escapeHtml(r.headshot || FALLBACK_HEAD)}" alt="" onerror="this.src='${FALLBACK_HEAD}'">
+        <img src="${escapeHtml(r.headshot || FALLBACK_HEAD)}" alt="" loading="lazy" decoding="async" onerror="this.src='${FALLBACK_HEAD}'">
         <div class="slip-leg-info">
           <div class="player">${escapeHtml(r.player)}</div>
           <div class="slip-leg-meta">
@@ -4121,12 +4245,20 @@ function renderVolume() {
       return (va - vb) * dir;
     });
   const slate = rows[0]?.slate_dollar || rows.reduce((s, m) => s + (m.dollar || 0), 0);
+  const vKey = state.volSortKey || "dollar";
+  const vDir = state.volSortDir || "desc";
+  $("volumeWrap")?.querySelectorAll("th[data-vsort]").forEach((th) => {
+    const on = th.dataset.vsort === vKey;
+    th.classList.toggle("sort-active", on);
+    th.classList.toggle("sort-asc", on && vDir === "asc");
+    th.classList.toggle("sort-desc", on && vDir !== "asc");
+  });
   $("volumeBody").innerHTML = rows.slice(0, 200).map((m, i) => `<tr>
     <td>${i + 1}</td>
     <td><div class="player">${escapeHtml(m.title || m.ticker || "")}</div>
       <div class="game">${escapeHtml((m.kind || "").toUpperCase())} · ${escapeHtml((m.subtitle || "").slice(0, 40))}</div></td>
     <td class="price">${m.implied != null ? m.implied + "¢" : "—"}</td>
-    <td>${moneyShort(m.dollar) || "—"}</td>
+    <td>${volBadgeHtml(m.dollar, { bucket: m.bucket, showTier: true })}</td>
     <td>${m.pct_event != null ? m.pct_event + "%" : "—"}</td>
     <td>${m.pct_slate != null ? m.pct_slate + "%" : "—"}</td>
     <td>${moneyShort(m.dollar_24h) || "—"}</td>
@@ -4145,6 +4277,9 @@ function renderTicker() {
   const show = news.length && state.section !== "games";
   bar.hidden = !show;
   if (!show) return;
+  const sig = news.slice(0, 18).map((n) => n.headline || "").join("|");
+  if (state._tickerSig === sig && track.childElementCount) return;
+  state._tickerSig = sig;
   track.innerHTML = news.slice(0, 18).map((n) =>
     `<a class="ticker-item" href="${escapeHtml(n.url || "#")}" target="_blank" rel="noopener"><b>${escapeHtml(n.source || "")}</b> ${escapeHtml(n.headline || "")}</a>`
   ).join("");
@@ -5400,7 +5535,7 @@ function previewKalshi(sample) {
       <td><b>${escapeHtml(r.name)} ${r.verb}</b>${r.pts != null && r.market === "Cover" ? ` ${r.pts}` : ""}</td>
       <td>${r.cents != null ? r.cents + "¢" : "—"}</td>
       <td>${american(r.amer)}</td>
-      <td>${r.flipped ? "same contract" : (moneyShort(r.dollar) || "—")}</td>
+      <td>${r.flipped ? "same contract" : volBadgeHtml(r.dollar, { bucket: "game", showTier: true })}</td>
       <td>${r.flipped ? "No side" : (r.share != null ? r.share + "%" : "—")}</td>
     </tr>`).join("")}</tbody>
   </table>
@@ -6685,6 +6820,11 @@ function showSectionWraps() {
       el.style.display = intel || state.section === "stacks" ? "none" : "";
       return;
     }
+    if (el.id === "sortSelect") {
+      const hideSort = state.section !== "props" || ["books", "arb", "middles"].includes(state.view);
+      el.style.display = hideSort ? "none" : "";
+      return;
+    }
     el.style.display = intel || ["games", "stacks", "preview", "volume", "slip", "bets"].includes(state.section) ? "none" : "";
   });
 }
@@ -6704,6 +6844,8 @@ function indexKalshi() {
   });
   state.kalshiByFull = byFull;
   state.kalshiByLast = byLast;
+  state.kalshiIndexStamp = (state.kalshiIndexStamp || 0) + 1;
+  _kalshiVolCache.clear();
 }
 
 function bestBookEdge(row) {
@@ -7558,17 +7700,20 @@ function render(full) {
     }
     return;
   }
+  syncSortIndicators();
   const cols = visibleBooks();
   $("tbody").innerHTML = view.map((r) => {
     const sideClass = r.side === "Over" || r.side === "Yes" ? "over" : (r.side === "Under" || r.side === "No" ? "under" : "");
     const lineTxt = displayLine(r);
     const edge = rowEdge(r);
     const sig = alignedSignal(r, { line: lineTxt, edge });
+    const kv = rowKalshiVol(r);
+    const conf = confidenceCueHtml(r, { edge, sig, kv });
     return `
-      <tr>
+      <tr class="${sig ? "is-aligned" : ""}">
         <td>
           <div class="player-row">${headshotTag(r.headshot)}<button type="button" class="player-btn" data-player="${escapeHtml(r.player)}" data-eid="${escapeHtml(r.event_id || "")}" data-market="${escapeHtml(r.market || "")}" data-side="${escapeHtml(r.side)}" data-line="${escapeHtml(String(lineTxt ?? r.line ?? ""))}">${escapeHtml(r.player)}${posTag(r)}</button>${venueIcon(r)}${weatherIcon(r)}${flagIcons(r)}</div>
-          ${sig ? `<div class="aligned-row-meta">${alignedBadgeHtml(sig)}</div>` : ""}
+          ${(sig || conf) ? `<div class="aligned-row-meta">${sig ? alignedBadgeHtml(sig) : ""}${conf}</div>` : ""}
           <div class="game"><span class="sport-tag ${escapeHtml(String(r.sport || "").toLowerCase())}">${escapeHtml(r.sport || "")}</span> ${escapeHtml(matchup(r))} · ${escapeHtml(fmtWhen(r.commence_time))}</div>
           <div class="script">${scriptLine(r)}${r.broadcasts ? ` · ${escapeHtml(r.broadcasts)}` : ""}</div>
         </td>
@@ -7576,7 +7721,8 @@ function render(full) {
         <td class="line-cell"><div class="line-stack"><span class="tag ${sideClass}">${escapeHtml(r.side)}</span><div class="line-num">${lineTxt ?? "—"}</div>${fantasyNote(r)}</div></td>
         <td>${tierBadge(r)}</td>
         <td><span class="${pctClass(hitPct(r))}">${hitPct(r) != null ? hitPct(r).toFixed(1) + "%" : "—"}</span></td>
-        <td class="${edge >= 0 ? "" : "muted"}">${edge == null ? "—" : (edge > 0 ? "+" : "") + edge.toFixed(1)}${edgeNote(r)}${r.dfs?.prizepicks ? `<button type="button" class="slip-add" data-eid="${escapeHtml(r.event_id || "")}" data-player="${escapeHtml(r.player)}" data-stat="${escapeHtml(r.stat)}" data-line="${r.line ?? ""}" data-side="${escapeHtml(r.side)}">+ slip</button>` : ""}${likeButton(pickFromRow(r, viewOffer(r)), "row")}</td>
+        <td class="edge-cell ${edge >= 0 ? "" : "muted"}"><span class="${edgeClass(edge)}">${edge == null ? "—" : (edge > 0 ? "+" : "") + edge.toFixed(1)}</span>${edgeNote(r)}${r.dfs?.prizepicks ? `<button type="button" class="slip-add" data-eid="${escapeHtml(r.event_id || "")}" data-player="${escapeHtml(r.player)}" data-stat="${escapeHtml(r.stat)}" data-line="${r.line ?? ""}" data-side="${escapeHtml(r.side)}">+ slip</button>` : ""}${likeButton(pickFromRow(r, viewOffer(r)), "row")}</td>
+        <td class="vol-cell">${kv ? volBadgeHtml(kv.dollar, { pct: kv.vol_pct }) : `<span class="muted">—</span>`}</td>
         ${bestCell(r)}
         ${cols.map((b) => bookCell(r, b.key)).join("")}
       </tr>`;
@@ -7727,14 +7873,24 @@ function playerCards(rows) {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(r);
   });
+  const byVol = state.sortKey === "kalshi_vol";
   const cards = [...groups.values()].map((list) => {
-    list.sort((a, b) => (rowEdge(b) ?? -99) - (rowEdge(a) ?? -99));
-    return { best: rowEdge(list[0]), list };
-  }).sort((a, b) => (b.best ?? -99) - (a.best ?? -99));
+    if (byVol) {
+      list.sort((a, b) => (rowKalshiVol(b)?.dollar ?? -1) - (rowKalshiVol(a)?.dollar ?? -1) || (rowEdge(b) ?? -99) - (rowEdge(a) ?? -99));
+    } else {
+      list.sort((a, b) => (rowEdge(b) ?? -99) - (rowEdge(a) ?? -99));
+    }
+    return { best: rowEdge(list[0]), vol: rowKalshiVol(list[0])?.dollar ?? -1, list };
+  }).sort((a, b) => byVol
+    ? (b.vol - a.vol) || ((b.best ?? -99) - (a.best ?? -99))
+    : (b.best ?? -99) - (a.best ?? -99));
+  syncSortIndicators();
   return cards.slice(0, 80).map(({ list }) => {
     const top = list[0];
     const topEdge = rowEdge(top);
     const topSig = alignedSignal(top, { line: displayLine(top), edge: topEdge });
+    const topKv = rowKalshiVol(top);
+    const topConf = confidenceCueHtml(top, { edge: topEdge, sig: topSig, kv: topKv });
     const tone = topEdge == null ? "" : topEdge >= 0 ? "up" : "down";
     const hero = `<button type="button" class="pcard-hero" data-player="${escapeHtml(top.player)}" data-eid="${escapeHtml(top.event_id || "")}" data-market="${escapeHtml(top.market || "")}" data-side="${escapeHtml(top.side)}" data-line="${escapeHtml(String(displayLine(top) ?? top.line ?? ""))}">
         <div class="pcard-play">${sideTag(top.side)}<div><div class="pcard-num">${displayLine(top) ?? "—"}</div><div class="pcard-stat">${escapeHtml(top.stat || "")}</div></div></div>
@@ -7756,7 +7912,7 @@ function playerCards(rows) {
       </div>`;
     }).join("");
     const more = list.length > 6 ? `<div class="pcard-more">${list.length - 6} more line${list.length - 6 === 1 ? "" : "s"}</div>` : "";
-    return `<article class="pcard ${tone}">
+    return `<article class="pcard ${tone}${topSig ? " is-aligned" : ""}">
       <div class="pcard-top">
         ${headshotTag(top.headshot)}
         <div class="pcard-id">
@@ -7764,7 +7920,7 @@ function playerCards(rows) {
           <div class="pcard-sub"><span class="sport-tag ${escapeHtml(String(top.sport || "").toLowerCase())}">${escapeHtml(top.sport || "")}</span>${escapeHtml(matchup(top))} · ${escapeHtml(fmtWhen(top.commence_time))}</div>
         </div>
       </div>
-      ${topSig ? `<div class="pcard-aligned">${alignedBadgeHtml(topSig)}</div>` : ""}
+      ${(topSig || topKv || topConf) ? `<div class="pcard-aligned">${topSig ? alignedBadgeHtml(topSig) : ""}${topKv ? volBadgeHtml(topKv.dollar, { pct: topKv.vol_pct }) : ""}${topConf}</div>` : ""}
       ${hero}
       ${lines ? `<div class="pcard-lines">${lines}</div>` : ""}
       ${more}
@@ -7984,7 +8140,18 @@ $("stacksBody")?.addEventListener("click", (e) => {
   const btn = e.target.closest(".player-btn");
   if (btn?.dataset.player) openPlayerPopup(btn.dataset.player, "", "", "");
 });
-$("arbStake")?.addEventListener("input", () => { if (state.view === "arb") render(); });
+let arbStakeTimer = null;
+$("arbStake")?.addEventListener("input", () => {
+  if (state.view !== "arb") return;
+  clearTimeout(arbStakeTimer);
+  arbStakeTimer = setTimeout(() => render(), 130);
+});
+$("sortSelect")?.addEventListener("change", () => {
+  const key = $("sortSelect").value || "ev";
+  state.sortKey = key;
+  state.sortDir = (key === "player" || key === "stat") ? "asc" : "desc";
+  render();
+});
 $("minBooks")?.addEventListener("change", () => {
   state.minBooks = !!$("minBooks").checked;
   render();
@@ -8014,9 +8181,14 @@ let qTimer = null;
     run();
   });
 });
+let minPctTimer = null;
+$("minPct")?.addEventListener("input", () => {
+  clearTimeout(minPctTimer);
+  minPctTimer = setTimeout(() => render(), 130);
+});
 $("q")?.addEventListener("input", () => {
   clearTimeout(qTimer);
-  qTimer = setTimeout(() => render(), 180);
+  qTimer = setTimeout(() => render(), 130);
 });
 $("game")?.addEventListener("mousedown", (e) => {
   e.preventDefault();
@@ -9612,19 +9784,33 @@ async function injectFantasyFromSheet(props) {
   return added.length ? props.concat(added) : props;
 }
 
-async function loadData() {
+async function loadData(opts = {}) {
   const gen = ++loadGen;
-  showLoader(`Loading ${sportLoadLabel()}…`);
-  await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 30)));
+  const soft = !!opts.soft && !!state.data;
+  const savedScrollY = soft ? window.scrollY : 0;
+  const rBtn = $("refreshBtn");
+  if (soft && rBtn) {
+    rBtn.classList.add("refreshing");
+    rBtn.disabled = true;
+    rBtn.textContent = "Refreshing…";
+  } else {
+    showLoader(`Loading ${sportLoadLabel()}…`);
+    await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 30)));
+  }
   if (gen !== loadGen) return;
   try {
-    setLoader("Checking the books…");
+    if (!soft) setLoader("Checking the books…");
     let version = "";
     try {
       const meta = await fetch("./data/meta.json", { cache: "no-cache" }).then((r) => r.ok ? r.json() : null);
       version = meta?.updated || "";
     } catch (_) {}
     if (gen !== loadGen) return;
+    if (soft && version && version === state.lastDataVersion && !opts.force) {
+      toast("Already up to date");
+      return;
+    }
+    if (soft) state.boardCache = {};
     setLoader("Hiking the props…");
     try {
       state.intel = await fetchBoard(INTEL_URL, version);
@@ -9698,9 +9884,14 @@ async function loadData() {
     restoreSlip();
     pruneExpiredBets({ useActiveGames: true });
     bootMark("edges");
+    state.lastDataVersion = version || newest || "";
     state.uiReady = false;
-    setLoader("Syncing game logs & projections…");
+    if (!soft) setLoader("Syncing game logs & projections…");
     render(true);
+    if (soft) {
+      requestAnimationFrame(() => window.scrollTo({ top: savedScrollY, behavior: "instant" }));
+      toast("Slate updated");
+    }
     bootMark("sync");
     // Enrich with Fantasy Score & PP standard line sheets asynchronously so initial boot never stalls
     injectFantasyFromSheet(state.data.props || []).then((enriched) => {
@@ -9718,8 +9909,15 @@ async function loadData() {
   } finally {
     if (gen === loadGen) {
       clearInterval(lineTimer);
-      if (!bootState.done) bootFinish();
-      else hideLoader();
+      if (rBtn) {
+        rBtn.classList.remove("refreshing");
+        rBtn.disabled = false;
+        rBtn.textContent = "Refresh";
+      }
+      if (!soft) {
+        if (!bootState.done) bootFinish();
+        else hideLoader();
+      }
     }
   }
 }
@@ -9840,9 +10038,8 @@ $("showMore")?.addEventListener("click", () => {
   render();
 });
 $("refreshBtn")?.addEventListener("click", () => {
-  state.boardCache = {};
   state.rowCap = 200;
-  loadData();
+  loadData({ soft: true });
 });
 $("volumeWrap")?.querySelectorAll("th[data-vsort]").forEach((th) => {
   th.style.cursor = "pointer";
@@ -10085,3 +10282,13 @@ pruneExpiredBets({ useActiveGames: false });
 updateBetsTab();
 updateSlipTab();
 loadData();
+
+// ---- PWA Service Worker Registration ----
+if (typeof navigator !== "undefined" && "serviceWorker" in navigator) {
+  const isSecure = location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1";
+  if (isSecure) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(() => {});
+    });
+  }
+}
