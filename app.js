@@ -6194,10 +6194,12 @@ function nbaTeamBoard(name) {
   }
   if (onSlate) {
     // Add ESPN Out/Doubtful players the slate sheet does not list at all.
-    const listed = new Set(pool.filter((p) => p.injury || p.comment).map((p) => normName(p.name)));
+    const listed = new Set(pool.filter((p) => p.injury || p.comment).map((p) => injuryNameKey(p.name)));
+    const extraSeen = new Set();
     const extra = intelInj
-      .filter((i) => ["Out", "Doubtful"].includes(nbaInjuryLabel(i.status)) && !listed.has(normName(i.name)))
-      .filter((i) => !pool.some((p) => normName(p.name) === normName(i.name) && p.injury))
+      .filter((i) => ["Out", "Doubtful"].includes(nbaInjuryLabel(i.status)) && !listed.has(injuryNameKey(i.name)))
+      .filter((i) => !pool.some((p) => injuryNameKey(p.name) === injuryNameKey(i.name) && p.injury))
+      .filter((i) => { const k = injuryNameKey(i.name); if (extraSeen.has(k)) return false; extraSeen.add(k); return true; })
       .map(nbaIntelInjuryRow);
     if (extra.length) out = out.concat(extra);
   }
@@ -6658,9 +6660,21 @@ function nbaSameTeam(name, team) {
   return a && b && (a === b || a.endsWith(b) || b.endsWith(a));
 }
 
+// Injury-name key that ignores generational suffixes ("Jimmy Butler" vs "Jimmy Butler III").
+function injuryNameKey(name) {
+  return normName(name).replace(/\b(jr|sr|ii|iii|iv|v)\b/g, " ").replace(/\s+/g, " ").trim();
+}
+
 function nbaInjuriesFor(sample) {
   const codes = new Set([nbaTeam(sample.away_team)?.abbr, nbaTeam(sample.home_team)?.abbr].filter(Boolean));
-  const fromRoster = (state.nbaRoster || []).filter((p) => codes.has(p.team) && (p.injury || p.comment));
+  const fromRosterRaw = (state.nbaRoster || []).filter((p) => codes.has(p.team) && (p.injury || p.comment));
+  const seenInj = new Set();
+  const fromRoster = fromRosterRaw.filter((p) => {
+    const k = `${p.team}|${injuryNameKey(p.name)}`;
+    if (!injuryNameKey(p.name) || seenInj.has(k)) return false;
+    seenInj.add(k);
+    return true;
+  });
   if (fromRoster.length || state.nbaRoster) {
     return fromRoster.map((p) => ({
       name: p.name,
@@ -11490,4 +11504,903 @@ document.addEventListener("keydown", (e) => {
   }, { passive: true });
 
   card.addEventListener("touchcancel", () => { tracking = false; }, { passive: true });
+})();
+
+/* ================= CREATOR / VIDEO MODE (broadcast layouts + webcam safe zone) ================= */
+(function initVideoMode() {
+  const VM_KEY = "ev_video_mode_v1";
+  const CAM_KEY = "ev_video_cam_v1";
+  const GUIDE_KEY = "ev_video_guide_v1";
+  const CAMS = ["br", "bl", "off"];
+  const CAM_LABEL = { br: "Cam: Bottom-Right", bl: "Cam: Bottom-Left", off: "Cam: Off" };
+  const ls = {
+    get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : v; } catch (_) { return d; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch (_) {} },
+  };
+  const vm = {
+    on: ls.get(VM_KEY, "0") === "1",
+    cam: CAMS.includes(ls.get(CAM_KEY, "br")) ? ls.get(CAM_KEY, "br") : "br",
+    guide: ls.get(GUIDE_KEY, "0") === "1",
+    gpView: "overview",
+    bbSite: "all",
+  };
+  window.__videoMode = vm;
+  const isOn = () => document.body.classList.contains("video-mode");
+  const typing = () => {
+    const a = document.activeElement;
+    return !!a && (a.isContentEditable || ["INPUT", "SELECT", "TEXTAREA"].includes(a.tagName));
+  };
+  const popupOpen = () => { const p = $("popup"); return !!(p && !p.hidden); };
+
+  // ---------- Broadcast top bar + guide ----------
+  function ensureChrome() {
+    if (!$("vmBar")) {
+      const bar = document.createElement("div");
+      bar.id = "vmBar";
+      bar.className = "vm-bar";
+      bar.innerHTML = `
+        <div class="vm-brand">
+          <img src="./icon-192.png" alt="NineToFiveSports" class="vm-logo" width="40" height="40" />
+          <div><div class="vm-brand-title">+EV Optimizer</div><div class="vm-brand-sub">NineToFiveSports</div></div>
+        </div>
+        <nav class="vm-tabs" aria-label="Video Mode sections">
+          <button type="button" class="vm-tab" data-vm-sec="props">Board</button>
+          <button type="button" class="vm-tab" data-vm-sec="preview">Game Preview</button>
+          <button type="button" class="vm-tab" data-vm-sec="slip">Bet Slips</button>
+          <button type="button" class="vm-tab" data-vm-sec="movers">Movers</button>
+        </nav>
+        <div class="vm-controls">
+          <span class="vm-on-pill"><i></i>Video Mode: ON</span>
+          <button type="button" class="vm-ctl vm-cam" id="vmCamBtn" title="Cycle webcam corner"></button>
+          <button type="button" class="vm-ctl vm-guide-btn" id="vmGuideBtn" title="Show / hide OBS alignment guide"></button>
+          <button type="button" class="vm-ctl vm-exit" id="vmExitBtn" title="Exit Video Mode (V)">Exit Video Mode</button>
+        </div>`;
+      document.body.insertBefore(bar, document.body.firstChild);
+    }
+    if (!$("vmGuide")) {
+      const g = document.createElement("div");
+      g.id = "vmGuide";
+      g.className = "vm-guide";
+      g.setAttribute("aria-hidden", "true");
+      g.innerHTML = `<div class="vm-guide-ico">&#127909;</div><div class="vm-guide-title">TALKING-HEAD WEBCAM SAFE ZONE</div><div class="vm-guide-sub">16:9 OBS overlay &middot; guide hides while recording</div>`;
+      document.body.appendChild(g);
+    }
+    if (!$("vmPreview") && $("previewWrap")) {
+      const vp = document.createElement("div");
+      vp.id = "vmPreview";
+      vp.className = "vm-preview";
+      $("previewWrap").appendChild(vp);
+    }
+    if (!$("vmSlip") && $("slipPanel")) {
+      const vs = document.createElement("div");
+      vs.id = "vmSlip";
+      vs.className = "vm-slip";
+      $("slipPanel").appendChild(vs);
+    }
+  }
+
+  function syncChrome() {
+    ensureChrome();
+    document.body.classList.toggle("video-mode", vm.on);
+    document.body.dataset.camCorner = vm.cam;
+    document.body.classList.toggle("vm-guide-on", vm.on && vm.guide && vm.cam !== "off");
+    const camBtn = $("vmCamBtn");
+    if (camBtn) camBtn.innerHTML = `<i></i>${CAM_LABEL[vm.cam]}`;
+    const gBtn = $("vmGuideBtn");
+    if (gBtn) { gBtn.textContent = `Guide: ${vm.guide ? "On" : "Off"}`; gBtn.disabled = vm.cam === "off"; }
+    const t = $("videoModeBtn");
+    if (t) t.setAttribute("aria-pressed", vm.on ? "true" : "false");
+    syncTabs();
+  }
+  function syncTabs() {
+    const sec = state.section === "props" ? "props" : state.section;
+    document.querySelectorAll(".vm-tab").forEach((b) => b.classList.toggle("on", b.dataset.vmSec === sec));
+  }
+
+  function goSection(sec) {
+    if (sec === "preview" && state.section !== "preview") vm.gpView = "overview";
+    state.section = sec;
+    if ($("section")) $("section").value = sec;
+    const panel = $("slipPanel");
+    if (panel) panel.hidden = sec !== "slip";
+    render(true);
+    window.scrollTo({ top: 0 });
+  }
+
+  function setVideoMode(on) {
+    vm.on = !!on;
+    ls.set(VM_KEY, vm.on ? "1" : "0");
+    if (vm.on) vm.gpView = "overview";
+    syncChrome();
+    if (state.data || state.intel) render(true);
+    window.scrollTo({ top: 0 });
+    requestAnimationFrame(vmLayoutSafeZone);
+  }
+
+  // Board: force the enlarged card grid on desktop while Video Mode is on.
+  const _effectiveLayout = effectiveLayout;
+  effectiveLayout = function () {
+    if (isOn() && !isMobileViewport()) return "cards";
+    return _effectiveLayout();
+  };
+
+  // ---------- Game Preview data helpers ----------
+  function vmGames() {
+    const games = upcomingGames();
+    const q = ($("q")?.value || "").trim().toLowerCase();
+    return games.filter((g) => !q || `${g.game} ${g.away_team} ${g.home_team} ${g.sport}`.toLowerCase().includes(q));
+  }
+  function vmAbbr(team, row) {
+    if (sportOf(row) === "NBA") {
+      const t = nbaTeam(team);
+      if (t?.abbr) return t.abbr;
+    }
+    const a = abbr(team, row) || String(team || "");
+    if (a.length <= 5) return a;
+    const parts = a.split(" ").filter(Boolean);
+    return parts.length > 1 ? parts[parts.length - 1] : a;
+  }
+  function vmTipShort(iso) {
+    const d = typeof parseWhen === "function" ? parseWhen(iso) : new Date(iso);
+    if (!d || Number.isNaN(d.getTime())) return "";
+    return d.toLocaleTimeString("en-US", { timeZone: TZ, hour: "numeric", minute: "2-digit" });
+  }
+  function vmShortMatchup(g) {
+    const a = vmAbbr(g.away_team, g);
+    const h = vmAbbr(g.home_team, g);
+    return `${a} @ ${h}`;
+  }
+  function vmLines(sample) {
+    const listed = (state.data?.games || []).find((g) => sameGame(g, sample)) || sample;
+    const espn = typeof espnGame === "function" ? espnGame(sample) : null;
+    const pick = (...vals) => vals.find((v) => v != null && v !== "" && Number.isFinite(Number(v)));
+    const spread = pick(listed.spread, sample.spread, espn?.spread);
+    const total = pick(listed.total, sample.total, espn?.total);
+    const mlA = pick(listed.ml_away, sample.ml_away, espn?.ml_away);
+    const mlH = pick(listed.ml_home, sample.ml_home, espn?.ml_home);
+    const A = vmAbbr(sample.away_team, sample) || "AWAY";
+    const H = vmAbbr(sample.home_team, sample) || "HOME";
+    const n = spread != null ? Number(spread) : null;
+    const t = total != null ? Number(total) : null;
+    const fmtSp = (x) => (x > 0 ? `+${x}` : `${x}`);
+    let awayTT = null, homeTT = null;
+    if (n != null && t != null) {
+      homeTT = (t - n) / 2;
+      awayTT = (t + n) / 2;
+    }
+    return {
+      A, H,
+      spread: n == null ? "—" : (n > 0 ? `${A} ${fmtSp(-n)}` : n < 0 ? `${H} ${fmtSp(n)}` : "PK"),
+      total: t == null ? "—" : `O/U ${t}`,
+      ml: mlA == null && mlH == null ? "—" : `${A} ${mlA == null ? "—" : american(mlA)} · ${H} ${mlH == null ? "—" : american(mlH)}`,
+      tt: awayTT == null ? "—" : `${A} ${awayTT.toFixed(1)} · ${H} ${homeTT.toFixed(1)}`,
+      raw: { n, t },
+    };
+  }
+
+  function vmInjuries(sample) {
+    const isNba = sportOf(sample) === "NBA";
+    let list = isNba ? nbaInjuriesFor(sample).map((r) => ({
+      name: r.name, team: r.team, pos: r.pos, headshot: r.headshot,
+      status: r.status, detail: r.injury && r.injury !== r.status ? r.injury : (r.detail || ""),
+    })) : previewInjuries(sample).map((r) => ({
+      name: r.name, team: r.team, pos: r.pos, headshot: r.headshot,
+      status: r.report_status, detail: r.report_injury || r.practice_injury || "",
+    }));
+    const seen = new Set();
+    list = list.filter((r) => {
+      const k = injuryNameKey(r.name);
+      if (!k || seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+    const rank = (s) => {
+      const t = String(s || "").toLowerCase();
+      if (/\bout\b|^o$|injured reserve|\bir\b/.test(t)) return 0;
+      if (t.includes("doubt")) return 1;
+      if (t.includes("question") || t.includes("game time") || t.includes("gtd")) return 2;
+      if (t.includes("probable")) return 3;
+      return 4;
+    };
+    const sideOf = (r) => {
+      if (isNba) {
+        if (nbaSameTeam(r.team, sample.away_team)) return "away";
+        if (nbaSameTeam(r.team, sample.home_team)) return "home";
+        return "";
+      }
+      const t = abbr(r.team);
+      if (t && t === abbr(sample.away_team, sample)) return "away";
+      if (t && t === abbr(sample.home_team, sample)) return "home";
+      const row = rowsForGame(gameKeyOf(sample)).find((x) => injuryNameKey(x.player) === injuryNameKey(r.name));
+      const rt = row ? abbr(row.nfl_team || rowTeam(row) || "") : "";
+      if (rt && rt === abbr(sample.away_team, sample)) return "away";
+      if (rt && rt === abbr(sample.home_team, sample)) return "home";
+      return "";
+    };
+    list.forEach((r) => { r.sideOf = sideOf(r); r.rank = rank(r.status); });
+    list.sort((a, b) => a.rank - b.rank || String(a.name).localeCompare(String(b.name)));
+    return {
+      away: list.filter((r) => r.sideOf === "away"),
+      home: list.filter((r) => r.sideOf === "home"),
+      other: list.filter((r) => !r.sideOf),
+      all: list,
+    };
+  }
+  function vmStatusLabel(s) {
+    const t = String(s || "").toLowerCase();
+    if (/\bout\b|injured reserve|\bir\b/.test(t)) return "OUT";
+    if (t.includes("doubt")) return "DOUBTFUL";
+    if (t.includes("question")) return "QUESTIONABLE";
+    if (t.includes("probable")) return "PROBABLE";
+    if (t.includes("day")) return "DAY-TO-DAY";
+    return String(s || "NOTE").toUpperCase();
+  }
+  function vmStatusCls(s) {
+    const l = vmStatusLabel(s);
+    return l === "OUT" ? "out" : l === "DOUBTFUL" ? "doubt" : l === "QUESTIONABLE" || l === "DAY-TO-DAY" ? "ques" : "note";
+  }
+
+  function vmKalshiCodes(team, sample) {
+    const out = new Set();
+    const a = abbr(team, sample);
+    if (a) out.add(String(a).toUpperCase());
+    const nt = sportOf(sample) === "NBA" ? nbaTeam(team) : null;
+    if (nt?.abbr) out.add(String(nt.abbr).toUpperCase());
+    return [...out].filter(Boolean);
+  }
+  function vmVolume(sample) {
+    const A = vmKalshiCodes(sample.away_team, sample);
+    const H = vmKalshiCodes(sample.home_team, sample);
+    const d = typeof parseWhen === "function" ? parseWhen(sample.commence_time) : null;
+    const dates = new Set();
+    if (d && !Number.isNaN(d.getTime())) {
+      [0, -1, 1].forEach((off) => {
+        const x = new Date(d.getTime() + off * 86400000);
+        const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", day: "2-digit", month: "short", year: "2-digit" }).formatToParts(x).map((p) => [p.type, p.value]));
+        if (parts.year && parts.month && parts.day) dates.add(`${parts.year}${parts.month.toUpperCase()}${parts.day}`);
+      });
+    }
+    const kal = allKalshiMarkets();
+    const matchEv = (ev) => {
+      const parts = String(ev || "").toUpperCase().split("-");
+      const seg = parts[1] || "";
+      const dm = seg.match(/^(\d{2}[A-Z]{3}\d{2})/);
+      if (!dm) return false;
+      if (dates.size && !dates.has(dm[1])) return false;
+      const teams = seg.slice(dm[1].length);
+      return A.some((a) => H.some((h) => teams === a + h || teams === h + a));
+    };
+    const rows = [];
+    const seen = new Set();
+    kal.forEach((m) => {
+      if (!matchEv(m.event)) return;
+      const k = m.ticker || `${m.event}|${m.title}`;
+      if (seen.has(k)) return;
+      seen.add(k);
+      rows.push({ src: "kalshi", title: m.title || m.subtitle || "", dollar: Number(m.dollar || 0), implied: m.implied, url: m.url, bucket: m.bucket, kind: m.kind });
+    });
+    // Polymarket (when present): match by team names in title / event text.
+    const names = [sample.away_team, sample.home_team].map((x) => String(x || "").toLowerCase()).filter(Boolean);
+    const nicks = [sample.away_team, sample.home_team].map((x) => String(x || "").split(" ").pop().toLowerCase());
+    allPolymarketMarkets().forEach((m) => {
+      const blob = `${m.title || ""} ${m.question || ""} ${m.event_title || ""} ${m.slug || ""} ${m.event_slug || ""}`.toLowerCase();
+      const hitNames = names.filter((n) => blob.includes(n)).length + nicks.filter((n) => n.length > 3 && blob.includes(n)).length;
+      if (hitNames < 2) return;
+      rows.push({ src: "polymarket", title: m.title || m.question || "", dollar: Number(m.dollar || m.volume || 0), implied: m.implied, url: m.url, bucket: m.bucket });
+    });
+    return rows.filter((r) => r.dollar > 0).sort((a, b) => b.dollar - a.dollar);
+  }
+
+  function vmAligned(rows) {
+    const sport = sportOf((rows || []).find((r) => sportOf(r)) || {});
+    if (sport !== "NBA") return { hits: [], na: true };
+    const byKey = new Map();
+    const consider = (r, line, edge, src, srcKey) => {
+      if (edge == null || edge <= 0 || !Number.isFinite(Number(line)) || Number(line) <= 0) return;
+      if (/courtside/i.test(String(src || ""))) return;
+      const sig = alignedSignal(r, { line, edge, src: srcKey });
+      if (!sig) return;
+      const key = `${normName(r.player)}|${normName(r.stat)}|${sig.side}|${sig.line.toFixed(2)}`;
+      const prev = byKey.get(key);
+      if (!prev || sig.edge > prev.sig.edge) byKey.set(key, { r, sig, src });
+    };
+    withView("pp", () => {
+      (rows || []).forEach((r) => {
+        const stdLine = ppStandardLineFor(r);
+        if (stdLine == null || ppLineMismatch(r)) return;
+        const rl = Number(r.line);
+        if (!Number.isFinite(rl) || Math.abs(stdLine - rl) > 0.01) return;
+        if (!isFantasyStat(r.stat) && sportsbookCount(r) < 2) return;
+        consider(r, stdLine, rowEdge(r), "PP Std", "pp");
+      });
+    });
+    withView("ud", () => {
+      (rows || []).forEach((r) => {
+        if (!isStandardUd(r)) return;
+        if (!isFantasyStat(r.stat) && sportsbookCount(r) < 2) return;
+        consider(r, displayLine(r), rowEdge(r), "UD Std", "ud");
+      });
+    });
+    withView("pp", () => {
+      (rows || []).forEach((r) => {
+        if (r.pp_tier !== "Demon" || r.side !== "Over" || !r.dfs?.prizepicks) return;
+        if (!isFantasyStat(r.stat) && sportsbookCount(r) < 2) return;
+        consider(r, Number(r.dfs.prizepicks.line ?? r.line), rowEdge(r), "PP Demon", "pp-demon");
+      });
+    });
+    (rows || []).forEach((r) => {
+      if (r.is_alternate) return;
+      const best = bestBookEdge(r);
+      if (!best || alignedBookExcluded(best.book)) return;
+      const bm = BOOK_BY_KEY[best.book];
+      const bLabel = bm ? (bm.short || bm.name) : String(best.book || "").replace(/_/g, " ");
+      consider(r, r.line, best.edge, bLabel, "books");
+    });
+    const hits = [...byKey.values()].sort((a, b) => (b.sig.perfect ? 1 : 0) - (a.sig.perfect ? 1 : 0) || b.sig.hits - a.sig.hits || b.sig.edge - a.sig.edge);
+    return { hits, na: false };
+  }
+
+  function vmBestBets(rows) {
+    const list = rows || [];
+    const bookLabel = (k) => { const bm = BOOK_BY_KEY[k]; return bm ? bm.name : String(k || "").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()); };
+    const ppud = [];
+    const ppSeen = new Map();
+    withView("pp", () => {
+      list.forEach((r) => {
+        const stdLine = ppStandardLineFor(r);
+        if (stdLine == null || ppLineMismatch(r)) return;
+        const rl = Number(r.line);
+        if (!Number.isFinite(rl) || Math.abs(stdLine - rl) > 0.01) return;
+        if (!isFantasyStat(r.stat) && sportsbookCount(r) < 2) return;
+        const edge = rowEdge(r);
+        if (edge == null) return;
+        const key = `${normName(r.player)}|${normName(r.stat)}|${String(r.side || "").toLowerCase()}`;
+        const prev = ppSeen.get(key);
+        if (!prev || edge > prev.edge) ppSeen.set(key, { r, book: "prizepicks", line: stdLine, edge, priceTxt: "", hp: hitPct(r) });
+      });
+    });
+    ppud.push(...ppSeen.values());
+    const udSeen = new Map();
+    withView("ud", () => {
+      list.forEach((r) => {
+        if (!isStandardUd(r)) return;
+        if (!isFantasyStat(r.stat) && sportsbookCount(r) < 2) return;
+        const edge = rowEdge(r);
+        if (edge == null) return;
+        const line = displayLine(r) ?? r.line;
+        const key = `${normName(r.player)}|${normName(r.stat)}|${String(r.side || "").toLowerCase()}`;
+        const prev = udSeen.get(key);
+        if (!prev || edge > prev.edge) udSeen.set(key, { r, book: "underdog", line, edge, priceTxt: "", hp: hitPct(r) });
+      });
+    });
+    ppud.push(...udSeen.values());
+    ppud.sort((a, b) => b.edge - a.edge);
+
+    const dfsByPlay = new Map();
+    [
+      { view: "pick6", book: "pick6", ok: (r) => Boolean(r.dfs?.pick6) && !r.is_alternate && sportsbookCount(r) >= 2 },
+      { view: "dabble", book: "dabble", ok: (r) => Boolean(pickemQuote(r, "dabble")) },
+      { view: "betr", book: "betr", ok: (r) => Boolean(pickemQuote(r, "betr")) },
+    ].forEach(({ view, book, ok }) => {
+      withView(view, () => {
+        list.forEach((r) => {
+          if (!ok(r)) return;
+          const edge = rowEdge(r);
+          if (edge == null || edge <= 0) return;
+          const line = displayLine(r) ?? r.line;
+          const key = `${normName(r.player)}|${normName(r.stat)}|${String(r.side || "").toLowerCase()}|${line}`;
+          const prev = dfsByPlay.get(key);
+          if (!prev || edge > prev.edge) dfsByPlay.set(key, { r, book, line, edge, priceTxt: bookLabel(book), hp: hitPct(r) });
+        });
+      });
+    });
+    // Include the best PP/UD positive edges in Best DFS as well.
+    ppud.filter((x) => x.edge > 0).forEach((x) => {
+      const key = `${normName(x.r.player)}|${normName(x.r.stat)}|${String(x.r.side || "").toLowerCase()}|${x.line}`;
+      if (!dfsByPlay.has(key)) dfsByPlay.set(key, { ...x, priceTxt: bookLabel(x.book) });
+    });
+    const dfs = [...dfsByPlay.values()].sort((a, b) => b.edge - a.edge);
+
+    const exByPlay = new Map();
+    ["novig", "prophetx", "kalshi", "polymarket"].forEach((exKey) => {
+      withView(exKey, () => {
+        list.forEach((r) => {
+          if (exKey === "kalshi" ? !kalshiOffer(r) : !isStandardExchange(r, exKey)) return;
+          const edge = rowEdge(r);
+          if (edge == null || edge <= 0) return;
+          let priceTxt = "";
+          if (exKey === "kalshi") { const k = kalshiOffer(r); priceTxt = k?.cents != null ? `${k.cents}¢` : ""; }
+          else { const b = bookOffer(r, exKey); priceTxt = b?.price != null ? american(b.price) : ""; }
+          const key = `${normName(r.player)}|${normName(r.stat)}|${String(r.side || "").toLowerCase()}|${r.line}`;
+          const prev = exByPlay.get(key);
+          if (!prev || edge > prev.edge) exByPlay.set(key, { r, book: exKey, line: r.line, priceTxt, edge, hp: hitPct(r) });
+        });
+      });
+    });
+    const ex = [...exByPlay.values()].sort((a, b) => b.edge - a.edge);
+
+    const tradByPlay = new Map();
+    list.forEach((r) => {
+      const best = bestBookEdge(r);
+      if (!best || best.edge <= 0) return;
+      const key = `${normName(r.player)}|${normName(r.stat)}|${String(r.side || "").toLowerCase()}|${r.line}`;
+      const prev = tradByPlay.get(key);
+      if (!prev || best.edge > prev.edge) tradByPlay.set(key, { r, book: best.book, line: r.line, priceTxt: american(best.price), edge: best.edge, hp: hitPct(r) });
+    });
+    const trad = [...tradByPlay.values()].sort((a, b) => b.edge - a.edge);
+    return { ppud, dfs, ex, trad };
+  }
+
+  // ---------- Game Preview rendering ----------
+  const pBtn = (r, line, side, cls = "") => `<button type="button" class="player-btn ${cls}" data-player="${escapeHtml(r.player)}" data-eid="${escapeHtml(r.event_id || "")}" data-market="${escapeHtml(r.market || r.stat || "")}" data-side="${escapeHtml(side || r.side || "")}" data-line="${escapeHtml(String(line ?? ""))}">${escapeHtml(r.player)}</button>`;
+  const edgePill = (e, big) => `<span class="vm-edge ${big ? "big" : ""} ${e != null && e < 0 ? "neg" : ""}">${e == null ? "—" : `${e > 0 ? "+" : ""}${e.toFixed(1)}%`}${big ? "" : " EDGE"}</span>`;
+  const bBadge = (k) => { const bm = BOOK_BY_KEY[k]; return bm ? bookMark(bm, "sm") : `<span class="gp-pill src">${escapeHtml(k)}</span>`; };
+  const slipBtn = (x) => (x.r.dfs?.prizepicks && (x.book === "prizepicks" || x.book === "underdog" || true))
+    ? `<button type="button" class="slip-add vm-slip-add" data-eid="${escapeHtml(x.r.event_id || "")}" data-player="${escapeHtml(x.r.player)}" data-stat="${escapeHtml(x.r.stat)}" data-line="${x.r.line ?? ""}" data-side="${escapeHtml(x.r.side)}">+ Slip</button>`
+    : "";
+  const teamOf = (r, sample) => {
+    const t = rowTeam(r);
+    const ab = t ? (abbr(t, r) || t) : "";
+    return ab;
+  };
+  function rowTeamSafe(r) { try { return typeof rowTeam === "function" ? rowTeam(r) : (r.team || r.nfl_team || ""); } catch (_) { return ""; } }
+
+  function vmBetRow(x, opts = {}) {
+    const r = x.r;
+    const tm = rowTeamSafe(r);
+    const sub = [tm ? (abbr(tm, r) || tm) : "", r.position || r.pos || ""].filter(Boolean).join(" · ");
+    return `<div class="vm-bet-row ${opts.aligned ? "aligned" : ""}">
+      ${headshotTag(r.headshot)}
+      <div class="vm-bet-id">
+        <div class="vm-bet-name">${pBtn(r, x.line, r.side)}</div>
+        <div class="vm-bet-sub">${escapeHtml(opts.sub || sub || matchup(r) || "")}</div>
+      </div>
+      <div class="vm-bet-book">${bBadge(x.book)}</div>
+      <div class="vm-bet-play">${sideTag(r.side)} <b class="vm-bet-line">${x.line ?? ""}</b> <span class="vm-bet-stat">${escapeHtml(r.stat || "")}</span></div>
+      <div class="vm-bet-price">${x.priceTxt && x.priceTxt !== BOOK_BY_KEY[x.book]?.name ? `<span class="gp-price-pill">${escapeHtml(x.priceTxt)}</span>` : ""}</div>
+      ${edgePill(x.edge, true)}
+      ${opts.slip === false ? "" : slipBtn(x)}
+    </div>`;
+  }
+  function vmMiniRow(x) {
+    const r = x.r;
+    return `<div class="vm-mini-row">
+      ${bBadge(x.book)}
+      <span class="vm-mini-name">${pBtn(r, x.line, r.side)}</span>
+      <span class="vm-mini-play">${sideTag(r.side)} <b>${x.line ?? ""}</b> ${escapeHtml(r.stat || "")}</span>
+      ${x.priceTxt && x.priceTxt !== BOOK_BY_KEY[x.book]?.name && !/^[A-Z]/.test(x.priceTxt) ? `<span class="gp-price-pill">${escapeHtml(x.priceTxt)}</span>` : ""}
+      <span class="vm-mini-edge ${x.edge < 0 ? "neg" : ""}">${x.edge > 0 ? "+" : ""}${x.edge.toFixed(1)}%</span>
+    </div>`;
+  }
+
+  function vmSwitcherHtml(shown, sample) {
+    return `<div class="vm-switcher">${shown.map((g) => {
+      const key = gameKeyOf(g);
+      return `<button type="button" class="vm-game ${key === state.previewGame ? "on" : ""}" data-vm-game="${escapeHtml(key)}"><b>${escapeHtml(vmShortMatchup(g))}</b> <span>${escapeHtml(vmTipShort(g.commence_time))}</span></button>`;
+    }).join("")}</div>`;
+  }
+  function vmLinesStripHtml(sample, L) {
+    return `<div class="vm-lines-strip">
+      <div class="vm-match">
+        <div class="vm-match-title">${escapeHtml(sample.away_team || L.A)} <span>@</span> ${escapeHtml(sample.home_team || L.H)}</div>
+        <div class="vm-match-sub">${escapeHtml(fmtWhen(sample.commence_time))}${sample.broadcasts ? ` · ${escapeHtml(sample.broadcasts)}` : ""}</div>
+      </div>
+      <div class="vm-line-cell"><span>Spread</span><b>${escapeHtml(L.spread)}</b></div>
+      <div class="vm-line-cell"><span>Total</span><b>${escapeHtml(L.total)}</b></div>
+      <div class="vm-line-cell"><span>Moneyline</span><b>${escapeHtml(L.ml)}</b></div>
+      <div class="vm-line-cell"><span>Implied Team Totals</span><b>${escapeHtml(L.tt)}</b></div>
+    </div>`;
+  }
+  const GP_VIEWS = [["overview", "1 Overview"], ["best", "2 Best Bets"], ["injuries", "3 Injuries"], ["volume", "4 Volume"]];
+  function vmPillsHtml() {
+    return `<div class="vm-gp-pills" role="tablist">${GP_VIEWS.map(([k, l]) => `<button type="button" class="vm-gp-pill ${vm.gpView === k ? "on" : ""}" data-vm-gpview="${k}">${l}</button>`).join("")}</div>`;
+  }
+
+  function vmInjCompactHtml(inj, L, drill) {
+    const item = (r) => `<div class="vm-inj-item"><span class="vm-inj-name">${escapeHtml(r.name)}</span><span class="vm-st ${vmStatusCls(r.status)}">${escapeHtml(vmStatusLabel(r.status))}</span></div>`;
+    const outs = inj.all.filter((r) => r.rank === 0).length;
+    return `<section class="vm-panel vm-inj">
+      <header class="vm-panel-head ${drill ? "clickable" : ""}" ${drill ? 'data-vm-gpview="injuries" role="button" tabindex="0" title="Open full Injury Report"' : ""}>
+        <h3>Injury Report</h3><span class="vm-count">${outs} out</span>${drill ? `<span class="vm-drill-hint">Open ›</span>` : ""}
+      </header>
+      <div class="vm-inj-cols">
+        <div><div class="vm-inj-team">${escapeHtml(L.A)} · Away</div>${inj.away.length ? inj.away.slice(0, 6).map(item).join("") : `<div class="vm-muted">No injuries listed</div>`}</div>
+        <div><div class="vm-inj-team home">${escapeHtml(L.H)} · Home</div>${inj.home.length ? inj.home.slice(0, 6).map(item).join("") : `<div class="vm-muted">No injuries listed</div>`}</div>
+      </div>
+      ${inj.other.length ? `<div class="vm-muted">${inj.other.length} other listed</div>` : ""}
+    </section>`;
+  }
+  function vmVolRowHtml(m) {
+    const px = m.implied != null && Number.isFinite(Number(m.implied)) ? `${Number(m.implied).toFixed(1)}¢` : "";
+    const tag = m.src === "polymarket" ? `<span class="vol-src-tag pm">PM</span>` : `<span class="vol-src-tag kal">KAL</span>`;
+    const title = m.url ? `<a class="vm-vol-title mkt-link" href="${escapeHtml(m.url)}" target="_blank" rel="noopener">${escapeHtml(m.title)}</a>` : `<span class="vm-vol-title">${escapeHtml(m.title)}</span>`;
+    return `<div class="vm-vol-row">${tag}${title}<span class="vm-vol-px">${px}</span><b class="vm-vol-d">${escapeHtml(moneyShort(m.dollar) || "$" + Math.round(m.dollar))}</b>${m.url ? `<a class="vm-vol-open" href="${escapeHtml(m.url)}" target="_blank" rel="noopener" title="Open market">↗</a>` : ""}</div>`;
+  }
+  function vmVolCompactHtml(vol) {
+    return `<section class="vm-panel vm-vol">
+      <header class="vm-panel-head clickable" data-vm-gpview="volume" role="button" tabindex="0" title="Open full Exchange Volume">
+        <h3>Exchange Volume</h3><span class="vm-count">Kalshi $ traded</span><span class="vm-drill-hint">Open ›</span>
+      </header>
+      <div class="vm-vol-list">${vol.length ? vol.slice(0, 5).map(vmVolRowHtml).join("") : `<div class="vm-muted">No exchange volume for this game yet.</div>`}</div>
+    </section>`;
+  }
+
+  function renderVmPreview() {
+    const host = $("vmPreview");
+    if (!host) return;
+    const shown = vmGames();
+    if (!state.previewGame || !shown.some((g) => gameKeyOf(g) === state.previewGame)) state.previewGame = shown[0] ? gameKeyOf(shown[0]) : "";
+    const sample = shown.find((g) => gameKeyOf(g) === state.previewGame);
+    if (!sample) { host.innerHTML = `${vmSwitcherHtml(shown)}<div class="empty">No upcoming games.</div>`; return; }
+    ensureRecords(sample.sport);
+    const rows = rowsForGame(state.previewGame);
+    const L = vmLines(sample);
+    const inj = vmInjuries(sample);
+    const vol = vmVolume(sample);
+
+    if (vm.gpView === "overview") {
+      const al = vmAligned(rows);
+      const bb = vmBestBets(rows);
+      const alCards = al.hits.slice(0, 2).map(({ r, sig, src }) => `<div class="vm-al-card ${sig.perfect ? "perfect" : ""}">
+        <div class="vm-al-top">
+          ${headshotTag(r.headshot)}
+          <div class="vm-al-id">
+            <div class="vm-al-name">${pBtn(r, sig.line, sig.side)}</div>
+            <div class="vm-bet-sub">${escapeHtml([rowTeamSafe(r) ? abbr(rowTeamSafe(r), r) : "", r.position || ""].filter(Boolean).join(" · "))}${src ? ` · ${escapeHtml(src)}` : ""}</div>
+          </div>
+          <div class="vm-al-play">${sideTag(sig.side)} <b class="vm-bet-line">${sig.line}</b> <span class="vm-bet-stat">${escapeHtml(r.stat || "")}</span></div>
+          ${edgePill(sig.edge)}
+        </div>
+        <div class="vm-al-sigs">
+          <span class="vm-sig">✓ Edge <b>+${sig.edge.toFixed(1)}%</b></span>
+          <span class="vm-sig">✓ Last ${sig.graded} <b>${sig.hits}/${sig.graded}</b></span>
+          <span class="vm-sig">✓ Proj <b>${Number(sig.proj).toFixed(1)}</b> vs ${sig.line}</span>
+          <span class="vm-sig book">Book <b>${escapeHtml(src || "")}</b></span>
+        </div>
+      </div>`).join("");
+      const cell = (title, note, items, empty) => `<div class="vm-bb-cell">
+        <div class="vm-bb-head"><span>${title}</span><small>${note}</small></div>
+        ${items.length ? items.slice(0, 3).map(vmMiniRow).join("") : `<div class="vm-muted">${empty}</div>`}
+      </div>`;
+      const ppItems = bb.ppud.filter((x) => x.edge > 0);
+      const totalPlays = bb.dfs.length + bb.ex.length + bb.trad.length + ppItems.length;
+      host.innerHTML = `
+        ${vmSwitcherHtml(shown, sample)}
+        ${vmLinesStripHtml(sample, L)}
+        <div class="vm-gp-toolbar">${vmPillsHtml()}<span class="vm-gp-hint">Keys 1–4 switch views · click a section header to drill down · click a player for the profile</span></div>
+        <div class="vm-gp-grid">
+          <div class="vm-gp-left">
+            <section class="vm-panel vm-aligned">
+              <header class="vm-panel-head"><h3>★ All Signals Agree</h3><span class="vm-count soft">Edge + Last 5 + Projections · standard lines only</span><span class="vm-count gold">${al.hits.length} aligned</span></header>
+              ${al.na ? `<div class="vm-muted">All Signals Agree is available for NBA games.</div>` : al.hits.length ? `<div class="vm-al-list">${alCards}</div>` : `<div class="vm-muted">No plays in this game have +EV Edge, Last 5 (4/5+), and Projections all agreeing right now.</div>`}
+              ${al.hits.length ? `<div class="vm-al-foot">${al.hits.length} play${al.hits.length === 1 ? "" : "s"} in this game where edge, Last 5, and projections all agree.</div>` : ""}
+            </section>
+            <section class="vm-panel vm-bb">
+              <header class="vm-panel-head clickable" data-vm-gpview="best" role="button" tabindex="0" title="Open Best Bets by Site">
+                <h3>Best Bets by Site</h3><span class="vm-count soft">Top +EV edges · standard lines</span><span class="vm-count">${totalPlays} plays</span><span class="vm-drill-hint">Open ›</span>
+              </header>
+              <div class="vm-bb-grid">
+                ${cell("PrizePicks · Underdog", "Standard lines", ppItems, "No +EV standard PP / UD plays right now.")}
+                ${cell("Best DFS", "Dabble · Pick6 · Betr", bb.dfs, "No +EV DFS plays right now.")}
+                ${cell("Sportsbooks", "Best traditional · no Courtside", bb.trad, "No +EV sportsbook plays right now.")}
+                ${cell("Exchanges", "Best exchange", bb.ex, "No +EV exchange plays right now.")}
+              </div>
+            </section>
+          </div>
+          <div class="vm-gp-right">
+            ${vmInjCompactHtml(inj, L, true)}
+            ${vmVolCompactHtml(vol)}
+            <div class="vm-safe-slot" aria-hidden="true"></div>
+          </div>
+        </div>`;
+      return;
+    }
+
+    // Drill-down focus views
+    let focus = "";
+    if (vm.gpView === "best") {
+      const bb = vmBestBets(rows);
+      const al = vmAligned(rows);
+      const alKeys = new Set(al.hits.map(({ r, sig }) => `${normName(r.player)}|${normName(r.stat)}|${String(sig.side).toLowerCase()}`));
+      const groups = {
+        all: [...bb.ppud.filter((x) => x.edge > 0).map((x) => ({ ...x, grp: "ppud" })), ...bb.dfs.filter((x) => !["prizepicks", "underdog"].includes(x.book)).map((x) => ({ ...x, grp: "dfs" })), ...bb.trad.map((x) => ({ ...x, grp: "trad" })), ...bb.ex.map((x) => ({ ...x, grp: "ex" }))],
+        dfs: bb.dfs,
+        books: bb.trad,
+        ex: bb.ex,
+        ppud: bb.ppud,
+      };
+      const seen = new Set();
+      let items = (groups[vm.bbSite] || groups.all).filter((x) => {
+        const k = `${normName(x.r.player)}|${normName(x.r.stat)}|${String(x.r.side).toLowerCase()}|${x.line}|${x.book}`;
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      }).sort((a, b) => b.edge - a.edge);
+      const chips = [["all", "All Sites"], ["dfs", "Best DFS"], ["books", "Sportsbooks"], ["ex", "Exchanges"], ["ppud", "PrizePicks / UD"]];
+      focus = `<section class="vm-panel vm-focus">
+        <header class="vm-focus-head">
+          <div><h2>Best Bets by Site</h2><div class="vm-focus-sub">${escapeHtml(sample.away_team)} @ ${escapeHtml(sample.home_team)} · standard lines · sorted by edge</div></div>
+          <span class="vm-count">${items.length} play${items.length === 1 ? "" : "s"} shown</span>
+        </header>
+        <div class="vm-chips">${chips.map(([k, l]) => `<button type="button" class="vm-chip ${vm.bbSite === k ? "on" : ""}" data-vm-bbsite="${k}">${l}</button>`).join("")}</div>
+        <div class="vm-focus-list">${items.length ? items.map((x) => {
+          const k = `${normName(x.r.player)}|${normName(x.r.stat)}|${String(x.r.side).toLowerCase()}`;
+          const aligned = alKeys.has(k);
+          return vmBetRow(x, { aligned, sub: aligned ? `${matchup(x.r)} · ★ All Signals Agree` : "" });
+        }).join("") : `<div class="vm-muted">No plays for this site filter right now.</div>`}</div>
+      </section>`;
+    } else if (vm.gpView === "injuries") {
+      const card = (r) => `<div class="vm-inj-card">
+        ${headshotTag(r.headshot)}
+        <div class="vm-inj-card-id">
+          <div class="vm-inj-card-name"><button type="button" class="player-btn" data-player="${escapeHtml(r.name)}">${escapeHtml(r.name)}</button>${r.pos ? `<span class="tag">${escapeHtml(r.pos)}</span>` : ""}</div>
+          ${r.detail ? `<div class="vm-inj-note">${escapeHtml(r.detail)}</div>` : ""}
+        </div>
+        <span class="vm-st big ${vmStatusCls(r.status)}">${escapeHtml(vmStatusLabel(r.status))}</span>
+      </div>`;
+      const col = (label, team, list) => `<div class="vm-inj-col"><div class="vm-inj-col-head"><span>${escapeHtml(team)}</span><small>${label}</small><span class="vm-count">${list.length}</span></div>${list.length ? list.map(card).join("") : `<div class="vm-muted">No injuries listed.</div>`}</div>`;
+      focus = `<section class="vm-panel vm-focus">
+        <header class="vm-focus-head"><div><h2>Injury Report</h2><div class="vm-focus-sub">${escapeHtml(sample.away_team)} @ ${escapeHtml(sample.home_team)} · ${inj.all.length} listed</div></div></header>
+        <div class="vm-inj-full">
+          ${col("Away", `${L.A} · ${sample.away_team || ""}`, inj.away)}
+          ${col("Home", `${L.H} · ${sample.home_team || ""}`, inj.home)}
+        </div>
+        ${inj.other.length ? `<div class="vm-inj-col">${inj.other.map(card).join("")}</div>` : ""}
+      </section>`;
+    } else if (vm.gpView === "volume") {
+      const totalD = vol.reduce((s, m) => s + m.dollar, 0);
+      focus = `<section class="vm-panel vm-focus">
+        <header class="vm-focus-head"><div><h2>Exchange Volume</h2><div class="vm-focus-sub">${escapeHtml(sample.away_team)} @ ${escapeHtml(sample.home_team)} · Kalshi / Polymarket · sorted by $ traded</div></div><span class="vm-count">${vol.length} markets · ${escapeHtml(moneyShort(totalD) || "$0")}</span></header>
+        <div class="vm-focus-list vm-vol-full">${vol.length ? vol.map(vmVolRowHtml).join("") : `<div class="vm-muted">No exchange volume for this game yet.</div>`}</div>
+      </section>`;
+    }
+
+    const keyInj = inj.all.filter((r) => r.rank <= 1);
+    const topVol = vol[0];
+    const summary = `<section class="vm-panel vm-summary">
+      <header class="vm-panel-head"><h3>Quick Game Summary</h3></header>
+      <div class="vm-sum-grid">
+        <div><span>Spread</span><b>${escapeHtml(L.spread)}</b></div>
+        <div><span>Total</span><b>${escapeHtml(L.total)}</b></div>
+        <div><span>Moneyline</span><b>${escapeHtml(L.ml)}</b></div>
+        <div><span>Team Totals</span><b>${escapeHtml(L.tt)}</b></div>
+      </div>
+      <div class="vm-sum-label">Key Injuries <small>${keyInj.length} out / doubtful</small></div>
+      <div class="vm-sum-inj">${keyInj.length ? keyInj.slice(0, 6).map((r) => `<span class="vm-sum-inj-item">${escapeHtml(String(r.name).split(" ").slice(-1)[0] === "III" || String(r.name).split(" ").slice(-1)[0] === "Jr." ? String(r.name).split(" ").slice(-2).join(" ") : String(r.name).split(" ").slice(-1)[0])} <i class="vm-st ${vmStatusCls(r.status)}">${escapeHtml(vmStatusLabel(r.status))}</i></span>`).join("") : `<span class="vm-muted">None listed</span>`}</div>
+      <div class="vm-sum-label">Top Exchange Volume</div>
+      ${topVol ? `<div class="vm-vol-list">${vmVolRowHtml(topVol)}</div>` : `<div class="vm-muted">No exchange volume yet.</div>`}
+    </section>`;
+    host.innerHTML = `
+      <div class="vm-drill-bar">
+        <button type="button" class="vm-back" data-vm-gpview="overview">← Back to Overview</button>
+        <div class="vm-drill-match"><b>${escapeHtml(L.A)} @ ${escapeHtml(L.H)}</b> <span>${escapeHtml(fmtWhen(sample.commence_time))}</span> <span>·</span> <span>${escapeHtml(L.spread)}</span> <span>·</span> <span>${escapeHtml(L.total)}</span></div>
+        ${vmPillsHtml()}
+      </div>
+      <div class="vm-gp-grid drill">
+        <div class="vm-gp-left">${focus}</div>
+        <div class="vm-gp-right">${summary}<div class="vm-safe-slot" aria-hidden="true"></div></div>
+      </div>`;
+  }
+
+  // ---------- Bet Slips featured view ----------
+  function renderVmSlip() {
+    const host = $("vmSlip");
+    if (!host) return;
+    let size = state.slipSize || 3;
+    let combos = slipCombos(size);
+    if (!combos.length) {
+      for (const n of [3, 2, 4, 5, 6]) { const c = slipCombos(n); if (c.length) { size = n; combos = c; break; } }
+    }
+    const c = combos[0];
+    const br = Math.max(10, Number(state.bankroll) || 1000);
+    const mode = state.kellyMode || "quarter";
+    const controls = `<section class="vm-panel vm-slip-controls">
+      <header class="vm-panel-head"><h3>Slip Builder Controls</h3></header>
+      <div class="vm-ctl-label">Bankroll</div>
+      <label class="vm-br">$<input type="number" data-bankroll-input value="${br}" min="10" step="50" aria-label="Bankroll in dollars" /></label>
+      <div class="vm-ctl-label">Sizing Mode</div>
+      <div class="vm-kelly">
+        <button type="button" class="sizing-btn ${mode === "quarter" ? "on" : ""}" data-kelly-mode="quarter">¼ Kelly</button>
+        <button type="button" class="sizing-btn ${mode === "half" ? "on" : ""}" data-kelly-mode="half">½ Kelly</button>
+        <button type="button" class="sizing-btn ${mode === "unit" ? "on" : ""}" data-kelly-mode="unit">1u</button>
+      </div>
+      <div class="vm-muted">Kelly capped at 5% of bankroll · 1u = $${(br * 0.01).toFixed(0)}</div>
+      ${c ? `<div role="button" tabindex="0" class="vm-spotlight slip-zoomable" data-slip-zoom="combo" data-slip-idx="0">⛶ Slip Spotlight</div><div class="vm-muted center">Click to enlarge the slip full-screen</div>` : ""}
+    </section><div class="vm-safe-slot" aria-hidden="true"></div>`;
+    let main;
+    if (!c) {
+      const legs = state.slip || [];
+      main = `<section class="vm-panel vm-featured">
+        <header class="vm-featured-head"><h2>★ Featured +EV Slip</h2><span class="vm-count">${legs.length} leg${legs.length === 1 ? "" : "s"}</span></header>
+        ${legs.length ? `<div class="vm-feat-legs">${legs.slice(0, 5).map((r) => `<div class="vm-feat-leg">${headshotTag(r.headshot)}<div class="vm-bet-id"><div class="vm-bet-name">${escapeHtml(r.player)}</div><div class="vm-bet-sub">${escapeHtml(r.game || matchup(r) || "")}</div></div><div class="vm-bet-play">${sideTag(r.side)} <b class="vm-bet-line">${slipLine(r) ?? ""}</b> <span class="vm-bet-stat">${escapeHtml(r.stat)}</span></div></div>`).join("")}</div>` : ""}
+        <div class="vm-muted big">${legs.length < 2 ? "Add at least 2 PrizePicks props with + slip to feature a ranked +EV slip here." : "No ranked combo yet for these legs."}</div>
+      </section>`;
+    } else {
+      const gameKeys = c.combo.map((x) => gameKeyOf(x.r)).filter(Boolean);
+      const ks = kellyStakeFor({ p: c.cash / 100, mult: c.pay.mult || (1 / c.pay.be) });
+      const legsHtml = c.combo.map((x) => {
+        const r = x.r;
+        const edge = legEdge(r, "prizepicks");
+        return `<div class="vm-feat-leg">
+          ${headshotTag(r.headshot)}
+          <div class="vm-bet-id">
+            <div class="vm-bet-name">${pBtn(r, slipLine(r), r.side)}</div>
+            <div class="vm-bet-sub">${escapeHtml([rowTeamSafe(r) ? abbr(rowTeamSafe(r), r) : "", r.position || ""].filter(Boolean).join(" · "))} · ${escapeHtml(r.game || matchup(r) || "")}</div>
+          </div>
+          <div class="vm-bet-play">${sideTag(r.side)} <b class="vm-bet-line">${slipLine(r) ?? ""}</b> <span class="vm-bet-stat">${escapeHtml(r.stat)}</span></div>
+          <div class="vm-feat-hit"><span>To Hit</span><b>${(x.p * 100).toFixed(1)}%</b></div>
+          <div class="vm-feat-edge"><span>Edge</span>${edgePill(edge, true)}</div>
+        </div>`;
+      }).join("");
+      const href = typeof ppShareLink === "function" ? ppShareLink(c.combo.map((x) => x.r)) : "";
+      main = `<section class="vm-panel vm-featured">
+        <header class="vm-featured-head">
+          <h2>★ Featured +EV Slip</h2>
+          <span class="vm-count">${size}-Pick ${escapeHtml(c.pay.label)}</span>
+          <span class="vm-count purple">PrizePicks Standard</span>
+          <span class="vm-count right">${size} legs · ${new Set(gameKeys).size} game${new Set(gameKeys).size === 1 ? "" : "s"}</span>
+        </header>
+        <div class="vm-feat-legs">${legsHtml}</div>
+        <div class="vm-feat-metrics">
+          <div><span>All ${size} Hit</span><b>${c.cash.toFixed(1)}%</b></div>
+          <div><span>Combined Edge</span><b class="${c.edge >= 0 ? "good" : "bad"}">${c.edge >= 0 ? "+" : ""}${c.edge.toFixed(1)}%</b></div>
+          <div><span>Payout</span><b>${escapeHtml(c.pay.label)}</b></div>
+          <div><span>Break-Even</span><b>${(c.pay.be * 100).toFixed(1)}%</b></div>
+          ${href ? `<a class="vm-feat-cta" href="${escapeHtml(href)}" target="_blank" rel="noopener">Open Slip / Copy Picks</a>` : `<button type="button" class="vm-feat-cta slip-zoomable" data-slip-zoom="combo" data-slip-idx="0">Open Slip</button>`}
+        </div>
+        <div class="vm-feat-kelly">
+          <span>Bankroll <b>$${br.toLocaleString()}</b></span>
+          <span>· ${escapeHtml(ks.modeLabel)} Rec: <b>$${ks.stake.toFixed(2)}</b></span>
+          <span class="good">Est. +EV: <b>${ks.evDollar >= 0 ? "+" : "-"}$${Math.abs(ks.evDollar).toFixed(2)}</b></span>
+          <span>Est. Payout <b>$${ks.estPayout.toFixed(2)}</b></span>
+        </div>
+      </section>`;
+    }
+    host.innerHTML = `<div class="vm-slip-grid"><div class="vm-slip-left">${main}</div><div class="vm-slip-right">${controls}</div></div>`;
+  }
+
+  // ---------- Safe-zone reservation for scrolling views (Board, Movers, others) ----------
+  function vmSafeRect() {
+    if (!isOn() || vm.cam === "off" || window.innerWidth < 1024) return null;
+    const W = 384, H = 244;
+    const vw = window.innerWidth, vh = window.innerHeight;
+    return vm.cam === "br"
+      ? { left: vw - W, right: vw, top: vh - H, bottom: vh, side: "right" }
+      : { left: 0, right: W, top: vh - H, bottom: vh, side: "left" };
+  }
+  const hits = (a, b) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+  function vmLayoutSafeZone() {
+    document.querySelectorAll(".vm-sz-spacer").forEach((e) => e.remove());
+    document.querySelectorAll(".vm-sz-shift").forEach((e) => { e.classList.remove("vm-sz-shift"); e.style.removeProperty("--vm-shift"); });
+    const rect = vmSafeRect();
+    if (isOn()) {
+      const vis = [...document.querySelectorAll(".vm-gp-right, .vm-slip-right")].find((el) => el.offsetParent !== null && el.getBoundingClientRect().height > 0);
+      if (vis) document.body.style.setProperty("--vm-right-top", `${Math.max(0, Math.round(vis.getBoundingClientRect().top))}px`);
+    }
+    if (!rect || window.scrollY > 4) return;
+    const sec = state.section;
+    if (sec === "preview" || sec === "slip") return; // these views reserve the corner in their own layout
+    if (popupOpen()) return;
+    if (sec === "props") {
+      const grid = $("cardGrid");
+      if (!grid || grid.hidden) return;
+      const cards = [...grid.querySelectorAll(":scope > .pcard")];
+      cards.forEach((c) => { c.style.removeProperty("grid-column"); c.style.removeProperty("grid-row"); });
+      if (!cards.length) return;
+      const cols = getComputedStyle(grid).gridTemplateColumns.split(" ").length;
+      if (cols < 2) return;
+      // Walk visual cells in order; any cell that would sit under the fixed webcam corner is skipped.
+      let row = 1, col = 1, guard = 0;
+      for (const c of cards) {
+        c.style.gridColumn = String(col);
+        c.style.gridRow = String(row);
+        let tries = 0;
+        while (hits(c.getBoundingClientRect(), rect) && tries < cols + 1) {
+          if (col >= cols) { row += 1; col = 1; } else col += 1;
+          c.style.gridColumn = String(col);
+          c.style.gridRow = String(row);
+          tries += 1;
+        }
+        if (col >= cols) { row += 1; col = 1; } else col += 1;
+        if (++guard > 400) break;
+      }
+      return;
+    }
+    // Row-based views: shift any row that would sit under the camera toward the safe side.
+    const wrap = [...document.querySelectorAll(".wrap > *")].find((el) => el.offsetParent !== null && !el.hidden && !el.classList.contains("filters"));
+    if (!wrap) return;
+    const rows = [...wrap.querySelectorAll("tbody tr, .mv-sec, .bet-card")].filter((r) => r.offsetParent !== null);
+    rows.forEach((r) => {
+      const rr = r.getBoundingClientRect();
+      if (!hits(rr, rect)) return;
+      const shift = rect.side === "right" ? rr.right - rect.left + 12 : rect.right - rr.left + 12;
+      if (shift <= 0) return;
+      r.classList.add("vm-sz-shift");
+      r.style.setProperty("--vm-shift", `${Math.ceil(shift)}px`);
+    });
+  }
+  window.__vmLayoutSafeZone = vmLayoutSafeZone;
+
+  // ---------- Hook into renders ----------
+  const _render = render;
+  render = function (full) {
+    const out = _render(full);
+    try { afterRender(); } catch (e) { console.error("video mode", e); }
+    return out;
+  };
+  const _renderPreview = renderPreview;
+  renderPreview = function () {
+    const out = _renderPreview();
+    try { if (isOn() && state.section === "preview") renderVmPreview(); } catch (e) { console.error("video mode preview", e); }
+    return out;
+  };
+  function afterRender() {
+    ensureChrome();
+    syncTabs();
+    if (isOn() && state.section === "slip") renderVmSlip();
+    if (isOn() && state.section === "preview" && $("vmPreview") && !$("vmPreview").innerHTML) renderVmPreview();
+    requestAnimationFrame(vmLayoutSafeZone);
+  }
+
+  // ---------- Events ----------
+  document.addEventListener("click", (e) => {
+    if (e.target.closest("#videoModeBtn")) { setVideoMode(!vm.on); return; }
+    if (e.target.closest("#vmExitBtn")) { setVideoMode(false); return; }
+    if (e.target.closest("#vmCamBtn")) {
+      vm.cam = CAMS[(CAMS.indexOf(vm.cam) + 1) % CAMS.length];
+      ls.set(CAM_KEY, vm.cam);
+      syncChrome();
+      requestAnimationFrame(vmLayoutSafeZone);
+      return;
+    }
+    if (e.target.closest("#vmGuideBtn")) {
+      vm.guide = !vm.guide;
+      ls.set(GUIDE_KEY, vm.guide ? "1" : "0");
+      syncChrome();
+      return;
+    }
+    const tab = e.target.closest(".vm-tab");
+    if (tab) { goSection(tab.dataset.vmSec); return; }
+    if (!isOn()) return;
+    const g = e.target.closest("[data-vm-game]");
+    if (g) { state.previewGame = g.dataset.vmGame; vm.gpView = vm.gpView || "overview"; renderVmPreview(); return; }
+    const chip = e.target.closest("[data-vm-bbsite]");
+    if (chip) { vm.bbSite = chip.dataset.vmBbsite; renderVmPreview(); return; }
+    const view = e.target.closest("[data-vm-gpview]");
+    if (view && !e.target.closest("a")) { vm.gpView = view.dataset.vmGpview; renderVmPreview(); window.scrollTo({ top: 0 }); return; }
+    // Clicking a Video Mode board card body opens the profile (same as its hero).
+    const card = e.target.closest("#cardGrid .pcard");
+    if (card && !e.target.closest("button, a, input, .pline")) {
+      const hero = card.querySelector(".pcard-hero[data-player], .player-btn[data-player]");
+      if (hero) { capturePopupListFromEl(hero); openPlayerPopup(hero.dataset.player, hero.dataset.eid || "", hero.dataset.market || "", hero.dataset.side || "", hero.dataset.line || "", hero.dataset.book || ""); }
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (typing() || e.metaKey || e.ctrlKey || e.altKey) return;
+    if ((e.key === "v" || e.key === "V") && !slipZoomIsOpen()) {
+      const setup = $("setupPrompt");
+      if (setup && !setup.hidden) return;
+      e.preventDefault();
+      setVideoMode(!vm.on);
+      return;
+    }
+    if (!isOn()) return;
+    if (e.key === "Escape") {
+      if (slipZoomIsOpen()) return;
+      if (popupOpen()) return; // existing handler closes the popup first
+      if (state.section === "preview" && vm.gpView !== "overview") { vm.gpView = "overview"; renderVmPreview(); }
+      return;
+    }
+    if (state.section === "preview" && !popupOpen() && !slipZoomIsOpen() && ["1", "2", "3", "4"].includes(e.key)) {
+      vm.gpView = { 1: "overview", 2: "best", 3: "injuries", 4: "volume" }[e.key];
+      renderVmPreview();
+    }
+  });
+
+  let rT = null;
+  window.addEventListener("resize", () => { clearTimeout(rT); rT = setTimeout(vmLayoutSafeZone, 120); });
+
+  // Restore persisted state
+  syncChrome();
 })();
