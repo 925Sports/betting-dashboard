@@ -1684,6 +1684,262 @@ def slim_game(g):
     }
 
 
+
+def _mover_prop_key(r):
+    player = str(r.get("player") or "").strip().lower()
+    stat = str(r.get("stat") or "").strip().lower()
+    side = str(r.get("side") or "").strip().lower()
+    game = str(r.get("game") or "").strip().lower()
+    if not (player and stat and side):
+        return ""
+    return f"{player}|{stat}|{side}|{game}"
+
+
+def _is_standard_prop(r):
+    if r.get("is_alternate"):
+        return False
+    tier = str(r.get("pp_tier") or "")
+    if tier in ("Demon", "Goblin", "Alternate"):
+        return False
+    line = r.get("line")
+    try:
+        if line is None or float(line) <= 0:
+            return False
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def _canonical_prop_map(props):
+    """Pick one canonical standard row per (player, stat, side, game) so alternate lines never create false moves."""
+    best = {}
+    for r in props or []:
+        if not _is_standard_prop(r):
+            continue
+        k = _mover_prop_key(r)
+        if not k:
+            continue
+        books_n = len(r.get("books") or {})
+        has_pp = 1 if (r.get("dfs") or {}).get("prizepicks") else 0
+        pct = r.get("pct_to_hit")
+        try:
+            closeness = -abs(float(pct) - 50.0) if pct is not None else -50.0
+        except (TypeError, ValueError):
+            closeness = -50.0
+        score = (books_n, has_pp, closeness)
+        prev = best.get(k)
+        if prev is None or score > prev[0]:
+            best[k] = (score, r)
+    return {k: v[1] for k, v in best.items()}
+
+
+def _iter_exchange_markets(payload, sport_label):
+    for src_key in ("kalshi", "polymarket"):
+        block = payload.get(src_key)
+        if not isinstance(block, dict):
+            continue
+        for bucket_key, items in block.items():
+            if not isinstance(items, list):
+                continue
+            bucket = "props" if bucket_key == "props" else "game"
+            for m in items:
+                if not isinstance(m, dict):
+                    continue
+                mkey = str(m.get("ticker") or m.get("slug") or m.get("event_slug") or m.get("title") or "").strip()
+                if not mkey:
+                    continue
+                try:
+                    dollar = float(m.get("dollar") or 0)
+                except (TypeError, ValueError):
+                    dollar = 0.0
+                try:
+                    dollar_24h = float(m.get("dollar_24h") or 0)
+                except (TypeError, ValueError):
+                    dollar_24h = 0.0
+                yield {
+                    "key": f"{src_key}:{mkey}",
+                    "source": src_key,
+                    "title": m.get("title") or mkey,
+                    "subtitle": m.get("subtitle") or "",
+                    "kind": m.get("kind") or bucket_key,
+                    "bucket": bucket,
+                    "dollar": round(dollar, 2),
+                    "dollar_24h": round(dollar_24h, 2),
+                    "implied": m.get("implied"),
+                    "url": m.get("url") or "",
+                    "ticker": m.get("ticker") or "",
+                    "event": m.get("event") or m.get("event_slug") or "",
+                    "sport": sport_label,
+                }
+
+
+def attach_movers(payload, prev_path, sport_label):
+    """Compare current snapshot against prior JSON on disk and attach compact movers + snap_open.
+
+    - Uses one canonical standard row per (player, stat, side, game) so alternate lines never create false moves.
+    - Unchanged props add 0 bytes.
+    - Expired games/markets are pruned automatically because snap_open only keeps active keys.
+    - Safe against missing or corrupt previous files.
+    """
+    prev = None
+    try:
+        if prev_path.exists():
+            prev = json.loads(prev_path.read_text())
+    except Exception as exc:
+        print(f"movers: skipped reading prior {prev_path.name}: {exc}")
+        prev = None
+
+    now_ts = payload.get("updated") or ""
+    prev_updated = (prev or {}).get("updated") or ""
+    prev_snap = (prev or {}).get("snap_open") if isinstance((prev or {}).get("snap_open"), dict) else None
+    prev_movers = (prev or {}).get("movers") if isinstance((prev or {}).get("movers"), dict) else {}
+
+    open_props = {}
+    if prev_snap and isinstance(prev_snap.get("props"), dict):
+        open_props = dict(prev_snap["props"])
+    elif isinstance((prev or {}).get("props"), list):
+        for k, r in _canonical_prop_map(prev["props"]).items():
+            try:
+                ol = float(r.get("line"))
+            except (TypeError, ValueError):
+                continue
+            oe = r.get("ev")
+            try:
+                oe = round(float(oe), 1) if oe is not None else None
+            except (TypeError, ValueError):
+                oe = None
+            open_props[k] = [ol, oe]
+
+    prev_vol = {}
+    has_prev_vol = False
+    if prev_snap and isinstance(prev_snap.get("vol"), dict):
+        prev_vol = dict(prev_snap["vol"])
+        has_prev_vol = True
+    elif isinstance(prev, dict):
+        has_prev_vol = True
+        for m in _iter_exchange_markets(prev, sport_label):
+            if m["dollar"] > 0:
+                prev_vol[m["key"]] = m["dollar"]
+
+    open_updated = (prev_snap or {}).get("updated") or prev_updated or now_ts
+    prev_snaps = int(prev_movers.get("snapshots") or (1 if prev else 0))
+    snapshots = prev_snaps + 1 if (prev and prev_updated != now_ts) else max(1, prev_snaps)
+
+    canon_cur = _canonical_prop_map(payload.get("props") or [])
+    next_open_props = {}
+    line_moves = []
+    edge_moves = []
+
+    for k, r in canon_cur.items():
+        try:
+            cur_line = float(r.get("line"))
+        except (TypeError, ValueError):
+            continue
+        cur_ev = r.get("ev")
+        try:
+            cur_ev = round(float(cur_ev), 1) if cur_ev is not None else None
+        except (TypeError, ValueError):
+            cur_ev = None
+
+        base_rec = open_props.get(k)
+        if base_rec and isinstance(base_rec, list) and len(base_rec) >= 1:
+            ol = base_rec[0]
+            oe = base_rec[1] if len(base_rec) > 1 else None
+            next_open_props[k] = [ol, oe if oe is not None else cur_ev]
+            dl = round(cur_line - float(ol), 2)
+            if abs(dl) >= 0.25:
+                r["ol"] = ol
+                r["dl"] = dl
+                line_moves.append({
+                    "player": r.get("player"),
+                    "sport": sport_label,
+                    "game": r.get("game") or "",
+                    "stat": r.get("stat") or "",
+                    "side": r.get("side") or "",
+                    "ol": ol,
+                    "line": cur_line,
+                    "dl": dl,
+                    "edge": cur_ev,
+                    "pct": r.get("pct_to_hit"),
+                    "eid": r.get("event_id") or "",
+                    "market": r.get("market") or "",
+                    "headshot": r.get("headshot") or "",
+                    "commence_time": r.get("commence_time") or "",
+                })
+            if cur_ev is not None and oe is not None:
+                de = round(cur_ev - float(oe), 1)
+                if abs(de) >= 0.8:
+                    r["oe"] = oe
+                    r["de"] = de
+                    if de >= 0.8 and cur_ev > 0:
+                        edge_moves.append({
+                            "player": r.get("player"),
+                            "sport": sport_label,
+                            "game": r.get("game") or "",
+                            "stat": r.get("stat") or "",
+                            "side": r.get("side") or "",
+                            "line": cur_line,
+                            "oe": oe,
+                            "edge": cur_ev,
+                            "de": de,
+                            "pct": r.get("pct_to_hit"),
+                            "eid": r.get("event_id") or "",
+                            "market": r.get("market") or "",
+                            "headshot": r.get("headshot") or "",
+                            "commence_time": r.get("commence_time") or "",
+                        })
+        else:
+            next_open_props[k] = [cur_line, cur_ev]
+
+    vol_surges = []
+    cur_vol_pairs = []
+    for m in _iter_exchange_markets(payload, sport_label):
+        if m["dollar"] > 0:
+            cur_vol_pairs.append((m["key"], m["dollar"]))
+        if has_prev_vol and m["dollar"] > 0:
+            prev_d = float(prev_vol.get(m["key"], 0.0))
+            dv = round(m["dollar"] - prev_d, 2)
+            if dv >= 250:
+                vol_surges.append({
+                    "source": m["source"],
+                    "title": m["title"],
+                    "subtitle": m["subtitle"],
+                    "kind": m["kind"],
+                    "bucket": m["bucket"],
+                    "dollar": m["dollar"],
+                    "prev_dollar": round(prev_d, 2),
+                    "dv": dv,
+                    "dollar_24h": m["dollar_24h"],
+                    "implied": m["implied"],
+                    "url": m["url"],
+                    "ticker": m["ticker"],
+                    "event": m["event"],
+                    "sport": sport_label,
+                })
+
+    cur_vol_pairs.sort(key=lambda x: x[1], reverse=True)
+    next_vol = {k: v for k, v in cur_vol_pairs[:1500]}
+
+    line_moves.sort(key=lambda x: (abs(x.get("dl") or 0), x.get("edge") or -99), reverse=True)
+    edge_moves.sort(key=lambda x: (x.get("de") or 0, x.get("edge") or -99), reverse=True)
+    vol_surges.sort(key=lambda x: x.get("dv") or 0, reverse=True)
+
+    payload["movers"] = {
+        "updated": now_ts,
+        "prev_updated": prev_updated,
+        "open_updated": open_updated,
+        "snapshots": snapshots,
+        "line_moves": line_moves[:60],
+        "edge_moves": edge_moves[:60],
+        "vol_surges": vol_surges[:60],
+    }
+    payload["snap_open"] = {
+        "updated": open_updated,
+        "props": next_open_props,
+        "vol": next_vol,
+    }
+
+
 def build_sport(label, sheet_url, game_url, pp_url, ud_url, out_name):
     print(f"\n===== {label} =====")
     text = safe_download(sheet_url, f"{label} props")
@@ -1753,8 +2009,9 @@ def build_sport(label, sheet_url, game_url, pp_url, ud_url, out_name):
         "polymarket": polymarket,
     }
     base.DATA_DIR.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
     path = base.DATA_DIR / out_name
+    attach_movers(payload, path, label)
+    text = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
     path.write_text(text)
     mb = path.stat().st_size / 1_000_000
     print(f"Wrote {out_name} props={len(rows)} games={len(payload['games'])} {mb:.1f}MB")

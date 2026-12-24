@@ -1,12 +1,12 @@
-const STATIC_CACHE = "ev-dash-v1224ex";
-const DATA_CACHE = "ev-dash-data-v1224ex";
+const STATIC_CACHE = "ev-dash-v1224v3";
+const DATA_CACHE = "ev-dash-data-v1224v3";
 const APP_SHELL = [
   "./",
   "./index.html",
-  "./styles.css?v=1224ex",
-  "./app.js?v=1224ex",
-  "./howto.js?v=1224ex",
-  "./manifest.json?v=1224ex",
+  "./styles.css?v=1224v3",
+  "./app.js?v=1224v3",
+  "./howto.js?v=1224v3",
+  "./manifest.json?v=1224v3",
   "./icon-192.png",
   "./icon-512.png",
   "./apple-touch-icon.png"
