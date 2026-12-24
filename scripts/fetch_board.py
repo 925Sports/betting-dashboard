@@ -125,6 +125,7 @@ NHL_SHEET_CSV = os.environ.get(
     "https://docs.google.com/spreadsheets/d/e/2PACX-1vR0SqKfzPgLvDstNV43cP4g6uTjSmNnc7kf9yMW0mgXTYEeNYJXBdZS0eiDqAuXQi5E9TpeV0RqJ-NK/pub?gid=0&single=true&output=csv",
 )
 KALSHI_BASE = "https://external-api.kalshi.com/trade-api/v2"
+POLYMARKET_BASE = "https://gamma-api.polymarket.com"
 
 STAT_ALIASES = {
     "pass yards": "Pass Yds", "passing yards": "Pass Yds", "pass yds": "Pass Yds",
@@ -1326,6 +1327,207 @@ def load_kalshi(sport: str):
     return attach_kalshi_share(out)
 
 
+POLYMARKET_SERIES = {
+    "NBA": ["10345"],
+    "NFL": ["12185"],
+    "NHL": ["10346"],
+    "MLB": ["3"],
+    "CFB": ["12756"],
+    "CBB": ["39", "10470"],
+    "WNBA": ["10105"],
+    "SOCCER": ["10188", "10189", "10204"],
+}
+
+PM_TYPE_TO_KIND = {
+    "moneyline": "ml",
+    "spreads": "spread",
+    "totals": "total",
+    "points": "pts",
+    "rebounds": "reb",
+    "assists": "ast",
+    "threes": "threes",
+    "steals": "stl",
+    "blocks": "blk",
+    "pra": "pra",
+    "points_rebounds_assists": "pra",
+    "passing_yards": "pass_yds",
+    "passing_touchdowns": "pass_td",
+    "passing_attempts": "pass_att",
+    "passing_completions": "pass_comp",
+    "rushing_yards": "rush_yds",
+    "rushing_attempts": "rush_att",
+    "receiving_yards": "rec_yds",
+    "receptions": "rec",
+    "rush_rec_yards": "rush_rec_yds",
+    "touchdowns": "td",
+    "anytime_touchdown": "td",
+    "anytime_td": "td",
+    "sacks": "sacks",
+    "tackles": "tackles",
+}
+
+
+def _pm_json_list(val):
+    if isinstance(val, list):
+        return val
+    if isinstance(val, str) and val.strip().startswith("["):
+        try:
+            parsed = json.loads(val)
+            return parsed if isinstance(parsed, list) else []
+        except Exception:
+            return []
+    return []
+
+
+def _pm_market_kind(m):
+    t = str(m.get("sportsMarketType") or "").strip().lower()
+    if t in PM_TYPE_TO_KIND:
+        return PM_TYPE_TO_KIND[t]
+    q = str(m.get("question") or "").lower()
+    if ": points o/u" in q or "points o/u" in q:
+        return "pts"
+    if ": rebounds o/u" in q or "rebounds o/u" in q:
+        return "reb"
+    if ": assists o/u" in q or "assists o/u" in q:
+        return "ast"
+    if "3-pointers" in q or "threes o/u" in q:
+        return "threes"
+    if "passing yards" in q:
+        return "pass_yds"
+    if "rushing yards" in q:
+        return "rush_yds"
+    if "receiving yards" in q:
+        return "rec_yds"
+    if "receptions o/u" in q:
+        return "rec"
+    return None
+
+
+def polymarket_price(m, ev_slug, ev_title, ev_end, kind):
+    bid = base.to_float(m.get("bestBid"))
+    ask = base.to_float(m.get("bestAsk"))
+    prices = [base.to_float(p) for p in _pm_json_list(m.get("outcomePrices"))]
+    yes_px = prices[0] if prices and prices[0] is not None else None
+    if bid is not None and ask is not None:
+        mid = round((bid + ask) / 2.0, 4)
+    elif yes_px is not None:
+        mid = round(yes_px, 4)
+    else:
+        mid = ask if ask is not None else bid
+    vol = base.to_float(m.get("volumeNum")) or base.to_float(m.get("volume")) or 0.0
+    vol24 = base.to_float(m.get("volume24hr")) or 0.0
+    liq = base.to_float(m.get("liquidityNum")) or base.to_float(m.get("liquidity")) or 0.0
+    line_val = base.to_float(m.get("line"))
+    slug = str(m.get("slug") or "")
+    url = f"https://polymarket.com/event/{ev_slug}" if ev_slug else "https://polymarket.com/sports"
+    return {
+        "id": str(m.get("id") or ""),
+        "slug": slug,
+        "event": ev_slug,
+        "event_slug": ev_slug,
+        "event_title": ev_title,
+        "title": str(m.get("question") or ev_title or ""),
+        "subtitle": str(m.get("groupItemTitle") or ev_title or ""),
+        "kind": kind,
+        "line": line_val,
+        "yes_bid": bid,
+        "yes_ask": ask,
+        "mid": mid,
+        "implied": None if mid is None else round(mid * 100.0, 1),
+        "dollar": round(vol, 2),
+        "dollar_24h": round(vol24, 2),
+        "liquidity": round(liq, 2),
+        "outcomes": [str(x) for x in _pm_json_list(m.get("outcomes"))[:4]],
+        "outcome_prices": [p for p in prices[:4] if p is not None],
+        "expires": m.get("endDate") or ev_end,
+        "url": url,
+        "source": "polymarket",
+    }
+
+
+def attach_polymarket_share(bundle):
+    all_rows = []
+    for kind, rows in (bundle or {}).items():
+        if kind == "props":
+            continue
+        for r in rows or []:
+            all_rows.append(r)
+    for r in (bundle or {}).get("props") or []:
+        all_rows.append(r)
+    slate = sum(r.get("dollar") or 0.0 for r in all_rows) or 0.0
+    by_event = defaultdict(float)
+    for r in all_rows:
+        by_event[r.get("event_slug") or ""] += r.get("dollar") or 0.0
+    for r in all_rows:
+        ev = by_event.get(r.get("event_slug") or "") or 0.0
+        r["pct_event"] = round(100.0 * (r.get("dollar") or 0.0) / ev, 1) if ev else None
+        r["pct_slate"] = round(100.0 * (r.get("dollar") or 0.0) / slate, 1) if slate else None
+        r["event_dollar"] = round(ev, 2)
+        r["slate_dollar"] = round(slate, 2)
+    return bundle
+
+
+def load_polymarket(sport: str):
+    series_ids = POLYMARKET_SERIES.get(sport) or []
+    out = {"ml": [], "spread": [], "total": [], "props": []}
+    if not series_ids:
+        return out
+    seen_slugs = set()
+    for sid in series_ids:
+        url = (
+            f"{POLYMARKET_BASE}/events?series_id={sid}"
+            "&active=true&closed=false&limit=25&order=volume&ascending=false"
+        )
+        req = urllib.request.Request(url, headers={"User-Agent": "betting-dashboard/polymarket"})
+        try:
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                events = json.loads(resp.read().decode())
+        except Exception as e:
+            print(f"Polymarket {sport} series={sid}: {e}")
+            continue
+        if not isinstance(events, list):
+            continue
+        for ev in events:
+            if not isinstance(ev, dict) or ev.get("closed"):
+                continue
+            ev_slug = str(ev.get("slug") or "")
+            ev_title = str(ev.get("title") or "")
+            ev_end = ev.get("endDate")
+            for m in ev.get("markets") or []:
+                if not isinstance(m, dict) or m.get("closed") or m.get("active") is False:
+                    continue
+                mslug = str(m.get("slug") or m.get("id") or "")
+                if mslug and mslug in seen_slugs:
+                    continue
+                kind = _pm_market_kind(m)
+                if not kind:
+                    continue
+                row = polymarket_price(m, ev_slug, ev_title, ev_end, kind)
+                # Skip already-resolved 0c/100c markets
+                if row["yes_bid"] is not None and row["yes_bid"] >= 0.995:
+                    continue
+                if row["yes_ask"] is not None and row["yes_ask"] <= 0.005:
+                    continue
+                if mslug:
+                    seen_slugs.add(mslug)
+                if kind in ("ml", "spread", "total"):
+                    if (row["dollar"] or 0) > 0 or (row["liquidity"] or 0) > 0:
+                        out[kind].append(row)
+                else:
+                    # Keep active props (even with $0 volume if bid/ask is live so we can link/verify)
+                    has_live_px = row["yes_ask"] is not None and 0.02 <= row["yes_ask"] <= 0.98
+                    if (row["dollar"] or 0) > 0 or (row["liquidity"] or 0) > 0 or has_live_px:
+                        out["props"].append(row)
+    # Sort and cap to keep JSON compact
+    for k in ("ml", "spread", "total"):
+        out[k].sort(key=lambda r: (r.get("dollar") or 0.0, r.get("liquidity") or 0.0), reverse=True)
+        out[k] = out[k][:150]
+    out["props"].sort(key=lambda r: (r.get("dollar") or 0.0, r.get("liquidity") or 0.0), reverse=True)
+    out["props"] = out["props"][:600]
+    print(f"Polymarket {sport}: ml={len(out['ml'])} spread={len(out['spread'])} total={len(out['total'])} props={len(out['props'])}")
+    return attach_polymarket_share(out)
+
+
 def load_game_map(url: str):
     if not url:
         return {}
@@ -1537,6 +1739,7 @@ def build_sport(label, sheet_url, game_url, pp_url, ud_url, out_name):
                 row["commence_time"] = g["commence_time"]
             # Do not copy per-game book boards onto every prop row (soccer blew past 100MB).
     kalshi = load_kalshi(label)
+    polymarket = load_polymarket(label)
     payload = {
         "updated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": "google_sheet_csv+kalshi",
@@ -1547,6 +1750,7 @@ def build_sport(label, sheet_url, game_url, pp_url, ud_url, out_name):
         "props": [slim_prop(r, label) for r in rows],
         "games": [slim_game(g) for g in games.values()],
         "kalshi": kalshi,
+        "polymarket": polymarket,
     }
     base.DATA_DIR.mkdir(parents=True, exist_ok=True)
     text = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)

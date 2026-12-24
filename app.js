@@ -129,6 +129,10 @@ const state = {
   minBooks: true,
   alignedOnly: false,
   volFilter: "game",
+  volSource: "all",
+  arbShowUnverified: false,
+  arbLiveCache: {},
+  arbVerifying: false,
   popupChartAll: false,
   layout: localStorage.getItem("ev_layout") || "table",
   mobileCardMode: localStorage.getItem("ev_mobile_card_mode") === "list" ? "list" : "swipe",
@@ -2338,7 +2342,240 @@ function kalshiOffer(row) {
     dollar: m.dollar,
     vol_pct: volShare(m.dollar, pool || m.event_dollar),
     title: m.title,
+    ticker: m.ticker || "",
+    event: m.event || "",
+    yes_bid: m.yes_bid,
+    yes_ask: m.yes_ask,
+    oi: m.oi,
+    url: kalshiMarketUrl(m),
   };
+}
+
+const EXCHANGE_SITE_URLS = {
+  kalshi: "https://kalshi.com/sports",
+  polymarket: "https://polymarket.com/sports",
+  novig: "https://www.novig.us/",
+  prophetx: "https://www.prophetx.co/",
+};
+
+function kalshiMarketUrl(m) {
+  if (!m) return EXCHANGE_SITE_URLS.kalshi;
+  const ev = String(m.event || "").trim().toLowerCase();
+  const tk = String(m.ticker || "").trim().toLowerCase();
+  const series = (ev || tk).split("-")[0];
+  if (series && ev) return `https://kalshi.com/markets/${encodeURIComponent(series)}/${encodeURIComponent(ev)}`;
+  if (series) return `https://kalshi.com/markets/${encodeURIComponent(series)}`;
+  return EXCHANGE_SITE_URLS.kalshi;
+}
+
+function polymarketUrl(m) {
+  if (!m) return EXCHANGE_SITE_URLS.polymarket;
+  if (m.url && /^https?:\/\//i.test(m.url)) return m.url;
+  const slug = String(m.event_slug || m.event || "").trim();
+  return slug ? `https://polymarket.com/event/${encodeURIComponent(slug)}` : EXCHANGE_SITE_URLS.polymarket;
+}
+
+// Executable-ask Kalshi quote specifically for Arbitrage (never midpoint, rejects wide spreads & dead markets)
+function kalshiArbOffer(row) {
+  const player = nameKey(row?.player);
+  const last = player.split(" ").pop();
+  const list = state.kalshiByFull?.get(player)
+    || ((last && (state.kalshiByLast?.get(last) || []).length === 1) ? state.kalshiByLast.get(last) : [])
+    || [];
+  if (!list.length || !row?.player) return null;
+  const kind = kalshiKind(row.stat);
+  if (!kind) return null;
+  const line = Number(row.line);
+  if (!Number.isFinite(line)) return null;
+  const under = ["under", "no"].includes(String(row.side || "").toLowerCase());
+  const contractLineOf = (title) => {
+    const s = String(title || "");
+    const n = kalshiThreshold(s);
+    if (!Number.isFinite(n)) return null;
+    return /\d\s*\+/.test(s) ? n - 0.5 : n;
+  };
+  const hits = list.filter((m) => {
+    const t = nameKey(`${m.title || ""} ${m.subtitle || ""}`);
+    if (!(t.includes(player) || (last && last.length > 3 && t.includes(last)))) return false;
+    const mk = m.kind || kalshiKind(m.title);
+    if (!mk || mk !== kind) return false;
+    const cl = contractLineOf(m.title);
+    if (cl == null || Math.abs(cl - line) > 0.01) return false;
+    // Liquidity / volume hygiene
+    if ((Number(m.dollar) || 0) < 50 && (Number(m.oi) || 0) < 50) return false;
+    // Bid-ask spread hygiene
+    const bid = m.yes_bid != null ? Number(m.yes_bid) : null;
+    const ask = m.yes_ask != null ? Number(m.yes_ask) : null;
+    if (bid != null && ask != null && (ask - bid) > 0.15) return false;
+    // Executable ask must exist
+    const execAsk = under ? (bid != null ? +(1 - bid).toFixed(4) : null) : ask;
+    if (execAsk == null || !(execAsk >= 0.02 && execAsk <= 0.98)) return false;
+    return true;
+  });
+  if (!hits.length) return null;
+  hits.sort((a, b) => (Number(b.dollar) || 0) - (Number(a.dollar) || 0));
+  const m = hits[0];
+  const execAsk = under ? +(1 - Number(m.yes_bid)).toFixed(4) : Number(m.yes_ask);
+  const cents = +(execAsk * 100).toFixed(1);
+  return {
+    line,
+    price: centsToAmerican(cents),
+    cents,
+    dollar: Number(m.dollar || 0),
+    ticker: m.ticker || "",
+    event: m.event || "",
+    url: kalshiMarketUrl(m),
+    title: m.title || "",
+  };
+}
+
+function polymarketMatch(row) {
+  if (!row || !state.pmByFull || !state.pmByFull.size) return null;
+  const player = nameKey(row.player);
+  const kind = kalshiKind(row.stat);
+  const line = Number(displayLine(row) ?? row.line);
+  if (!player || !kind || !Number.isFinite(line)) return null;
+  const last = player.split(" ").pop();
+  const list = state.pmByFull.get(player)
+    || ((last && (state.pmByLast?.get(last) || []).length === 1) ? state.pmByLast.get(last) : [])
+    || [];
+  if (!list.length) return null;
+  const statHits = list.filter((m) => (m.kind || kalshiKind(m.title)) === kind);
+  if (!statHits.length) return null;
+  const exact = statHits.filter((m) => {
+    const ml = m.line != null ? Number(m.line) : kalshiThreshold(m.title);
+    return Number.isFinite(ml) && Math.abs(ml - line) <= 0.05;
+  });
+  const pool = exact.length ? exact : statHits;
+  pool.sort((a, b) => (Number(b.dollar) || 0) - (Number(a.dollar) || 0) || (Number(b.liquidity) || 0) - (Number(a.liquidity) || 0));
+  return { market: pool[0], exact: exact.length > 0, statHits };
+}
+
+const _pmVolCache = new Map();
+let _pmVolStamp = -1;
+
+function rowPolymarketVol(row) {
+  if (!row || !state.pmByFull || !state.pmByFull.size) return null;
+  const stamp = state.pmIndexStamp || 0;
+  if (stamp !== _pmVolStamp) {
+    _pmVolCache.clear();
+    _pmVolStamp = stamp;
+  }
+  const line = Number(displayLine(row) ?? row.line);
+  const player = nameKey(row.player);
+  const kind = kalshiKind(row.stat);
+  if (!player || !kind || !Number.isFinite(line)) return null;
+  const cKey = `${player}|${kind}|${line.toFixed(2)}`;
+  if (_pmVolCache.has(cKey)) return _pmVolCache.get(cKey);
+  const hit = polymarketMatch(row);
+  if (!hit) { _pmVolCache.set(cKey, null); return null; }
+  const { market: m, exact, statHits } = hit;
+  const pool = statHits.reduce((s, x) => s + (Number(x.dollar) || 0), 0);
+  const dollar = exact ? Number(m.dollar || 0) : pool;
+  if (!(dollar > 0)) { _pmVolCache.set(cKey, null); return null; }
+  const res = {
+    dollar,
+    dollar_24h: exact ? Number(m.dollar_24h || 0) : statHits.reduce((s, x) => s + (Number(x.dollar_24h) || 0), 0),
+    liquidity: Number(m.liquidity || 0),
+    vol_pct: exact ? volShare(dollar, pool || m.event_dollar) : null,
+    exact,
+    title: m.title || "",
+    slug: m.slug || "",
+    url: polymarketUrl(m),
+    source: "polymarket",
+  };
+  _pmVolCache.set(cKey, res);
+  return res;
+}
+
+function rowExchangeVol(row) {
+  const k = rowKalshiVol(row);
+  const pm = rowPolymarketVol(row);
+  const kd = Number(k?.dollar || 0);
+  const pd = Number(pm?.dollar || 0);
+  if (kd > 0 && pd > 0) {
+    return {
+      dollar: +(kd + pd).toFixed(2),
+      kalshi: k,
+      polymarket: pm,
+      source: "both",
+      vol_pct: k.vol_pct ?? pm.vol_pct,
+      url: kd >= pd ? k.url : pm.url,
+    };
+  }
+  if (kd > 0) return { ...k, kalshi: k, polymarket: null, source: "kalshi" };
+  if (pd > 0) return { ...pm, kalshi: null, polymarket: pm, source: "polymarket" };
+  return null;
+}
+
+function exchangeCopyText(row, bookKey, side, price) {
+  const name = BOOK_BY_KEY[bookKey]?.name || bookKey;
+  const ln = row?.line != null ? row.line : "";
+  const px = price != null ? ` @ ${american(price)}` : "";
+  return `${row?.player || ""} ${row?.stat || ""} ${side || row?.side || ""} ${ln}${px} (${name})`.replace(/\s+/g, " ").trim();
+}
+
+function copyBetText(text, btn) {
+  if (!text) return;
+  const done = () => {
+    if (btn) {
+      const prev = btn.dataset.origLabel || btn.textContent;
+      btn.dataset.origLabel = prev;
+      btn.textContent = "Copied ✓";
+      btn.classList.add("copied");
+      clearTimeout(btn._cpTimer);
+      btn._cpTimer = setTimeout(() => {
+        btn.textContent = prev;
+        btn.classList.remove("copied");
+      }, 1500);
+    }
+    if (typeof toast === "function") toast(`Copied: ${text}`);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(done).catch(() => {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+        done();
+      } catch (_) {}
+    });
+  } else {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+      done();
+    } catch (_) {}
+  }
+}
+
+function exchangeLegActionsHtml(row, bookKey, side, price, meta = {}) {
+  if (bookKey === "kalshi") {
+    const url = meta.url || EXCHANGE_SITE_URLS.kalshi;
+    return `<a class="ex-mini-btn" href="${escapeHtml(url)}" target="_blank" rel="noopener" title="Open Kalshi market">Kalshi ↗</a>`;
+  }
+  if (bookKey === "polymarket") {
+    const url = meta.url || EXCHANGE_SITE_URLS.polymarket;
+    return `<a class="ex-mini-btn" href="${escapeHtml(url)}" target="_blank" rel="noopener" title="Open Polymarket event">PM ↗</a>`;
+  }
+  if (bookKey === "novig" || bookKey === "prophetx") {
+    const cp = exchangeCopyText(row, bookKey, side, price);
+    const url = EXCHANGE_SITE_URLS[bookKey];
+    const lbl = bookKey === "novig" ? "Novig" : "ProphetX";
+    return `<button type="button" class="ex-mini-btn copy-bet-btn" data-copy="${escapeHtml(cp)}" title="Copy bet details for ${lbl}">Copy</button><a class="ex-mini-btn" href="${escapeHtml(url)}" target="_blank" rel="noopener" title="Open ${lbl}">${lbl} ↗</a>`;
+  }
+  return "";
 }
 
 const _kalshiVolCache = new Map();
@@ -2390,6 +2627,9 @@ function rowKalshiVol(row) {
       exact: true,
       count: exactHits.length,
       title: m.title || "",
+      ticker: m.ticker || "",
+      event: m.event || "",
+      url: kalshiMarketUrl(m),
     };
     _kalshiVolCache.set(cKey, res);
     return res;
@@ -2404,6 +2644,9 @@ function rowKalshiVol(row) {
     exact: false,
     count: statHits.length,
     title: m.title || "",
+    ticker: m.ticker || "",
+    event: m.event || "",
+    url: kalshiMarketUrl(m),
   };
   _kalshiVolCache.set(cKey, res);
   return res;
@@ -2430,8 +2673,21 @@ function volBadgeHtml(dollar, opts = {}) {
   const tierTxt = tier === "hot" ? "High" : tier === "mid" ? "Active" : "Light";
   const pctPart = opts.pct != null && opts.pct > 0 ? `<small>${opts.pct}%</small>` : "";
   const tierTag = tier === "hot" ? `<span class="vol-dot" aria-hidden="true"></span>` : "";
-  const tip = `Kalshi ${tierTxt} volume: ${label}${opts.pct != null ? ` (${opts.pct}% of market)` : ""}`;
-  return `<span class="vol-badge ${tier}" title="${escapeHtml(tip)}">${tierTag}${escapeHtml(label)}${pctPart}</span>`;
+  const src = opts.source || "";
+  const srcTag = src === "polymarket"
+    ? `<span class="vol-src-tag pm">PM</span>`
+    : src === "both"
+      ? `<span class="vol-src-tag both">K+PM</span>`
+      : src === "kalshi"
+        ? `<span class="vol-src-tag kal">KAL</span>`
+        : "";
+  const srcName = src === "polymarket" ? "Polymarket" : src === "both" ? "Kalshi + Polymarket" : "Kalshi";
+  let breakdown = "";
+  if (src === "both" && opts.kalshi?.dollar && opts.polymarket?.dollar) {
+    breakdown = ` (Kalshi ${moneyShort(opts.kalshi.dollar)} + Polymarket ${moneyShort(opts.polymarket.dollar)})`;
+  }
+  const tip = `${srcName} ${tierTxt} volume: ${label}${breakdown}${opts.pct != null ? ` (${opts.pct}% of market)` : ""}`;
+  return `<span class="vol-badge ${tier}" title="${escapeHtml(tip)}">${srcTag}${tierTag}${escapeHtml(label)}${pctPart}</span>`;
 }
 
 function confidenceCueHtml(row, { edge, sig, kv } = {}) {
@@ -2654,7 +2910,7 @@ function sortRows(rows) {
     let vb = b[state.sortKey];
     if (state.sortKey === "ev") { va = rowEdge(a); vb = rowEdge(b); }
     if (state.sortKey === "pct_to_hit") { va = hitPct(a); vb = hitPct(b); }
-    if (state.sortKey === "kalshi_vol") { va = rowKalshiVol(a)?.dollar ?? null; vb = rowKalshiVol(b)?.dollar ?? null; }
+    if (state.sortKey === "kalshi_vol") { va = rowExchangeVol(a)?.dollar ?? null; vb = rowExchangeVol(b)?.dollar ?? null; }
     if (va == null && vb == null) return 0;
     if (va == null) return 1;
     if (vb == null) return -1;
@@ -2891,7 +3147,7 @@ function renderHead() {
     <th data-key="pp_tier">Tier</th>
     <th data-key="pct_to_hit">% to Hit</th>
     <th data-key="ev">Edge</th>
-    <th data-key="kalshi_vol" title="Kalshi traded volume (click to sort)">Vol</th>
+    <th data-key="kalshi_vol" title="Exchange traded volume — Kalshi + Polymarket (click to sort)">Vol</th>
     <th>Best</th>`;
   const books = visibleBooks().map((b) =>
     `<th data-book="${b.key}">${bookMark(b)}</th>`
@@ -4201,11 +4457,28 @@ function renderGames() {
 function allKalshiMarkets() {
   const k = state.data?.kalshi || {};
   return [
-    ...(k.ml || []).map((m) => ({ ...m, kind: m.kind || "ml", bucket: "game" })),
-    ...(k.spread || []).map((m) => ({ ...m, kind: m.kind || "spread", bucket: "game" })),
-    ...(k.total || []).map((m) => ({ ...m, kind: m.kind || "total", bucket: "game" })),
-    ...(k.props || []).map((m) => ({ ...m, bucket: "props" })),
+    ...(k.ml || []).map((m) => ({ ...m, kind: m.kind || "ml", bucket: "game", source: "kalshi", url: kalshiMarketUrl(m) })),
+    ...(k.spread || []).map((m) => ({ ...m, kind: m.kind || "spread", bucket: "game", source: "kalshi", url: kalshiMarketUrl(m) })),
+    ...(k.total || []).map((m) => ({ ...m, kind: m.kind || "total", bucket: "game", source: "kalshi", url: kalshiMarketUrl(m) })),
+    ...(k.props || []).map((m) => ({ ...m, bucket: "props", source: "kalshi", url: kalshiMarketUrl(m) })),
   ];
+}
+
+function allPolymarketMarkets() {
+  const pm = state.data?.polymarket || {};
+  const raw = [
+    ...(pm.ml || []).map((m) => ({ ...m, kind: m.kind || "ml", bucket: "game", source: "polymarket", url: polymarketUrl(m) })),
+    ...(pm.spread || []).map((m) => ({ ...m, kind: m.kind || "spread", bucket: "game", source: "polymarket", url: polymarketUrl(m) })),
+    ...(pm.total || []).map((m) => ({ ...m, kind: m.kind || "total", bucket: "game", source: "polymarket", url: polymarketUrl(m) })),
+    ...(pm.props || []).map((m) => ({ ...m, bucket: "props", source: "polymarket", url: polymarketUrl(m) })),
+  ];
+  const seen = new Set();
+  return raw.filter((m) => {
+    const k = m.slug || m.id || `${m.event_slug}|${m.title}`;
+    if (!k || seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
 }
 
 function renderVolume() {
@@ -4213,6 +4486,19 @@ function renderVolume() {
   if (!wrap) return;
   wrap.style.display = state.section === "volume" ? "block" : "none";
   if (state.section !== "volume") return;
+  const kAll = allKalshiMarkets();
+  const pmAll = allPolymarketMarkets();
+  const srcPicks = $("volSourcePicks");
+  if (srcPicks) {
+    const srcOpts = [
+      ["all", `All (${kAll.length + pmAll.length})`],
+      ["kalshi", `Kalshi (${kAll.length})`],
+      ["polymarket", `Polymarket (${pmAll.length})`],
+    ];
+    srcPicks.innerHTML = srcOpts.map(([k, lab]) =>
+      `<button type="button" class="book-pick ${(state.volSource || "all") === k ? "on" : ""}" data-vsrc="${k}">${lab}</button>`
+    ).join("");
+  }
   const picks = $("volPicks");
   if (picks) {
     const opts = [
@@ -4229,22 +4515,24 @@ function renderVolume() {
   }
   const q = ($("q")?.value || "").trim().toLowerCase();
   const filt = state.volFilter || "game";
-  const rows = allKalshiMarkets()
+  const srcFilt = state.volSource || "all";
+  const combined = srcFilt === "kalshi" ? kAll : srcFilt === "polymarket" ? pmAll : [...kAll, ...pmAll];
+  const rows = combined
     .filter((m) => {
       if (filt === "all") return true;
       if (filt === "game") return m.bucket === "game";
       if (filt === "props") return m.bucket === "props";
       return m.kind === filt;
     })
-    .filter((m) => !q || `${m.title} ${m.subtitle} ${m.kind}`.toLowerCase().includes(q))
+    .filter((m) => !q || `${m.title} ${m.subtitle} ${m.kind} ${m.source}`.toLowerCase().includes(q))
     .sort((a, b) => {
       const key = state.volSortKey || "dollar";
       const dir = state.volSortDir === "asc" ? 1 : -1;
-      const va = Number(a[key] ?? -Infinity);
-      const vb = Number(b[key] ?? -Infinity);
+      const va = Number(a[key] ?? (key === "oi" ? a.liquidity : null) ?? -Infinity);
+      const vb = Number(b[key] ?? (key === "oi" ? b.liquidity : null) ?? -Infinity);
       return (va - vb) * dir;
     });
-  const slate = rows[0]?.slate_dollar || rows.reduce((s, m) => s + (m.dollar || 0), 0);
+  const slate = rows.reduce((s, m) => s + (Number(m.dollar) || 0), 0);
   const vKey = state.volSortKey || "dollar";
   const vDir = state.volSortDir || "desc";
   $("volumeWrap")?.querySelectorAll("th[data-vsort]").forEach((th) => {
@@ -4253,20 +4541,26 @@ function renderVolume() {
     th.classList.toggle("sort-asc", on && vDir === "asc");
     th.classList.toggle("sort-desc", on && vDir !== "asc");
   });
-  $("volumeBody").innerHTML = rows.slice(0, 200).map((m, i) => `<tr>
+  $("volumeBody").innerHTML = rows.slice(0, 200).map((m, i) => {
+    const srcCls = m.source === "polymarket" ? "pm" : "kal";
+    const srcLbl = m.source === "polymarket" ? "PM" : "KAL";
+    const oiOrLiq = m.oi != null ? Math.round(m.oi).toLocaleString() : (m.liquidity != null && m.liquidity > 0 ? moneyShort(m.liquidity) : "—");
+    return `<tr>
     <td>${i + 1}</td>
-    <td><div class="player">${escapeHtml(m.title || m.ticker || "")}</div>
-      <div class="game">${escapeHtml((m.kind || "").toUpperCase())} · ${escapeHtml((m.subtitle || "").slice(0, 40))}</div></td>
+    <td><div class="player"><span class="vol-src-tag ${srcCls}">${srcLbl}</span><a class="mkt-link" href="${escapeHtml(m.url || "#")}" target="_blank" rel="noopener">${escapeHtml(m.title || m.ticker || "")}<span class="ext-arr">↗</span></a></div>
+      <div class="game">${escapeHtml((m.kind || "").toUpperCase())} · ${escapeHtml((m.subtitle || "").slice(0, 44))}</div></td>
     <td class="price">${m.implied != null ? m.implied + "¢" : "—"}</td>
     <td>${volBadgeHtml(m.dollar, { bucket: m.bucket, showTier: true })}</td>
     <td>${m.pct_event != null ? m.pct_event + "%" : "—"}</td>
     <td>${m.pct_slate != null ? m.pct_slate + "%" : "—"}</td>
     <td>${moneyShort(m.dollar_24h) || "—"}</td>
-    <td>${m.oi != null ? Math.round(m.oi).toLocaleString() : "—"}</td>
-  </tr>`).join("");
+    <td>${oiOrLiq}</td>
+  </tr>`;
+  }).join("");
   $("volumeEmpty").style.display = rows.length ? "none" : "block";
-  $("count").textContent = `${rows.length} Kalshi markets · slate ${moneyShort(slate) || "$0"}`;
-  $("updated").textContent = `Updated ${fmtFreshness(state.data?.updated)} · Kalshi volume`;
+  const srcDesc = srcFilt === "kalshi" ? "Kalshi" : srcFilt === "polymarket" ? "Polymarket" : (pmAll.length ? "Kalshi + Polymarket" : "Kalshi");
+  $("count").textContent = `${rows.length} ${srcDesc} markets · ${moneyShort(slate) || "$0"} shown`;
+  $("updated").textContent = `Updated ${fmtFreshness(state.data?.updated)} · ${srcDesc} volume`;
 }
 
 function renderTicker() {
@@ -5522,6 +5816,7 @@ function previewKalshi(sample) {
         share: m.flipped ? null : volShare(m.dollar, pair),
         pts: parseKalshiPts(m),
         flipped: !!m.flipped,
+        url: kalshiMarketUrl(m),
       });
     });
   });
@@ -5532,7 +5827,7 @@ function previewKalshi(sample) {
   const table = rows.length ? `<table class="popup-table" style="margin-top:8px">
     <thead><tr><th>Bet</th><th>Price</th><th>American</th><th>$ traded</th><th>Share of that market</th></tr></thead>
     <tbody>${rows.map((r) => `<tr>
-      <td><b>${escapeHtml(r.name)} ${r.verb}</b>${r.pts != null && r.market === "Cover" ? ` ${r.pts}` : ""}</td>
+      <td><a class="mkt-link" href="${escapeHtml(r.url || EXCHANGE_SITE_URLS.kalshi)}" target="_blank" rel="noopener"><b>${escapeHtml(r.name)} ${r.verb}</b>${r.pts != null && r.market === "Cover" ? ` ${r.pts}` : ""}<span class="ext-arr">↗</span></a></td>
       <td>${r.cents != null ? r.cents + "¢" : "—"}</td>
       <td>${american(r.amer)}</td>
       <td>${r.flipped ? "same contract" : volBadgeHtml(r.dollar, { bucket: "game", showTier: true })}</td>
@@ -5550,7 +5845,7 @@ function previewKalshi(sample) {
         <table class="popup-table">
           <thead><tr><th>Over bet</th><th>Yes ¢</th><th>American</th><th>$ traded</th><th>% of game prop $</th><th>Action</th></tr></thead>
           <tbody>${props.map((m) => `<tr>
-          <td>${formatKalshiProp(m, "Over")}</td>
+          <td><a class="mkt-link" href="${escapeHtml(kalshiMarketUrl(m))}" target="_blank" rel="noopener">${formatKalshiProp(m, "Over")}<span class="ext-arr">↗</span></a></td>
           <td>${m.implied != null ? m.implied + "¢" : ""}</td>
           <td>${american(centsToAmerican(m.implied))}</td>
           <td>${moneyShort(m.dollar) || "—"}</td>
@@ -5561,7 +5856,32 @@ function previewKalshi(sample) {
       </div>
     </details>`
     : "";
-  return gpCollapsible("kalshi-volume", "Kalshi volume", `${rows.length + allProps.length} markets`, `${table}${propHtml}`, { style: "margin-top:10px" });
+  const pmAll = allPolymarketMarkets();
+  const aLow = String(away || "").toLowerCase().split(" ").pop();
+  const hLow = String(home || "").toLowerCase().split(" ").pop();
+  const pmGame = (aLow && hLow) ? pmAll.filter((m) => {
+    const hay = `${m.event_title || ""} ${m.title || ""} ${m.event_slug || ""}`.toLowerCase();
+    return hay.includes(aLow) && hay.includes(hLow) && Number(m.dollar || 0) > 0;
+  }).sort((a, b) => (Number(b.dollar) || 0) - (Number(a.dollar) || 0)).slice(0, 10) : [];
+  const pmHtml = pmGame.length
+    ? `<details class="gp-sub-collapse" data-gp-sec="pm-volume"${state.gpCollapsed?.has("pm-volume") ? "" : " open"}>
+      <summary><span><span class="vol-src-tag pm">PM</span>Polymarket volume <span class="gp-count-pill" style="margin-left:6px">${pmGame.length} markets</span></span><span class="gp-chev" aria-hidden="true">▾</span></summary>
+      <div class="gp-sub-body">
+        <table class="popup-table">
+          <thead><tr><th>Market</th><th>Yes ¢</th><th>$ traded</th><th>24h $</th></tr></thead>
+          <tbody>${pmGame.map((m) => `<tr>
+            <td><a class="mkt-link" href="${escapeHtml(polymarketUrl(m))}" target="_blank" rel="noopener">${escapeHtml((m.title || "").slice(0, 64))}<span class="ext-arr">↗</span></a></td>
+            <td>${m.implied != null ? m.implied + "¢" : "—"}</td>
+            <td>${volBadgeHtml(m.dollar, { bucket: m.bucket, showTier: true })}</td>
+            <td>${moneyShort(m.dollar_24h) || "—"}</td>
+          </tr>`).join("")}</tbody>
+        </table>
+      </div>
+    </details>`
+    : "";
+  const totalMkts = rows.length + allProps.length + pmGame.length;
+  const secTitle = pmGame.length ? "Exchange volume (Kalshi + Polymarket)" : "Kalshi volume";
+  return gpCollapsible("kalshi-volume", secTitle, `${totalMkts} markets`, `${table}${propHtml}${pmHtml}`, { style: "margin-top:10px" });
 }
 
 function nbaTeam(name) {
@@ -6785,6 +7105,8 @@ function showSectionWraps() {
   const arbDeskEl = $("arbDesk");
   if (arbWrap) arbWrap.hidden = state.view !== "arb" || state.section !== "props";
   if (arbDeskEl) arbDeskEl.hidden = state.view !== "arb" || state.section !== "props";
+  const arbBannerEl = $("arbBanner");
+  if (arbBannerEl) arbBannerEl.hidden = state.view !== "arb" || state.section !== "props";
   const effLayout = effectiveLayout();
   if (propsWrap) propsWrap.style.display = state.section === "props" && effLayout !== "cards" ? "block" : "none";
   const cards = $("cardGrid");
@@ -6846,6 +7168,26 @@ function indexKalshi() {
   state.kalshiByLast = byLast;
   state.kalshiIndexStamp = (state.kalshiIndexStamp || 0) + 1;
   _kalshiVolCache.clear();
+  indexPolymarket();
+}
+
+function indexPolymarket() {
+  const byFull = new Map();
+  const byLast = new Map();
+  (state.data?.polymarket?.props || []).forEach((m) => {
+    const playerPart = nameKey((m.title || "").split(":")[0]);
+    if (!playerPart) return;
+    if (!byFull.has(playerPart)) byFull.set(playerPart, []);
+    byFull.get(playerPart).push(m);
+    const last = playerPart.split(" ").pop();
+    if (!last) return;
+    if (!byLast.has(last)) byLast.set(last, []);
+    byLast.get(last).push(m);
+  });
+  state.pmByFull = byFull;
+  state.pmByLast = byLast;
+  state.pmIndexStamp = (state.pmIndexStamp || 0) + 1;
+  _pmVolCache.clear();
 }
 
 function bestBookEdge(row) {
@@ -6880,45 +7222,73 @@ function arbDesk() {
   return ARB_DESKS[state.arbDesk] ? state.arbDesk : "traditional";
 }
 
-function arbQuote(row, book, line) {
+function arbQuoteMeta(row, book, line) {
   if (!row) return null;
   if (book === "prizepicks") {
     const pp = row.dfs?.prizepicks;
     if (!pp || pp.line == null) return null;
-    if (line != null && Math.abs(Number(pp.line) - Number(line)) > 0.26) return null;
-    return ppImpliedAmerican();
+    if (line != null && Math.abs(Number(pp.line) - Number(line)) > 0.01) return null;
+    return { price: ppImpliedAmerican() };
   }
   if (book === "underdog" || book === "pick6" || book === "dabble" || book === "betr") {
     const src = mergeBooks(row.dfs || {})[book] || row.dfs?.[book];
     const px = Number(src?.price);
     if (!src || !Number.isFinite(px) || Math.abs(px) < 100) return null;
-    if (src.line != null && line != null && Math.abs(Number(src.line) - Number(line)) > 0.26) return null;
-    return px;
+    if (src.line != null && line != null && Math.abs(Number(src.line) - Number(line)) > 0.01) return null;
+    return { price: px };
   }
   if (book === "kalshi") {
-    const k = typeof kalshiOffer === "function" ? kalshiOffer(row) : null;
+    const k = typeof kalshiArbOffer === "function" ? kalshiArbOffer(row) : null;
     const px = Number(k?.price);
     if (!Number.isFinite(px)) return null;
-    if (k.line != null && line != null && Math.abs(Number(k.line) - Number(line)) > 0.51) return null;
-    return px;
+    if (k.line != null && line != null && Math.abs(Number(k.line) - Number(line)) > 0.01) return null;
+    return { price: px, url: k.url, ticker: k.ticker, event: k.event, dollar: k.dollar };
   }
   const b = mergeBooks(row.books || {})[book];
   const px = Number(b?.price);
   if (!Number.isFinite(px)) return null;
-  if (b.line != null && b.line !== "" && line != null && Math.abs(Number(b.line) - Number(line)) > 0.26) return null;
-  return px;
+  if (b.line != null && b.line !== "" && line != null && Math.abs(Number(b.line) - Number(line)) > 0.01) return null;
+  if (book === "polymarket") {
+    const pm = polymarketMatch(row);
+    const m = pm?.exact ? pm.market : null;
+    return {
+      price: px,
+      url: m ? polymarketUrl(m) : EXCHANGE_SITE_URLS.polymarket,
+      slug: m?.slug || "",
+      dollar: m?.dollar || 0,
+      liveEligible: !!(m && m.slug),
+    };
+  }
+  return { price: px };
+}
+
+function arbQuote(row, book, line) {
+  return arbQuoteMeta(row, book, line)?.price ?? null;
 }
 
 function bestArbQuote(row, books, line, cap) {
   let best = null;
   (books || []).forEach((k) => {
-    const px = arbQuote(row, k, line);
+    const q = arbQuoteMeta(row, k, line);
+    const px = q?.price;
     if (px == null || Math.abs(px) >= cap || Math.abs(px) < 100) return;
     const ip = bookImplied(px);
     if (ip == null) return;
-    if (!best || ip < best.ip) best = { book: k, price: px, ip };
+    if (!best || ip < best.ip) best = { book: k, price: px, ip, url: q.url || "", slug: q.slug || "", ticker: q.ticker || "", event: q.event || "", liveEligible: !!q.liveEligible };
   });
   return best;
+}
+
+function dataAgeMinutes() {
+  const raw = state.data?.updated;
+  if (!raw) return null;
+  const ms = Date.parse(raw);
+  if (!Number.isFinite(ms)) return null;
+  return Math.max(0, Math.round((Date.now() - ms) / 60000));
+}
+
+function arbPairKey(p) {
+  return `${nameKey(p.player)}|${p.stat}|${p.line}|${p.over?.book}|${p.under?.book}`;
 }
 
 function arbPairs(rows) {
@@ -6934,7 +7304,8 @@ function arbPairs(rows) {
     else if (String(r.side).toLowerCase() === "under") g.under = mergeSide(g.under, r);
   });
   const out = [];
-  const cap = desk === "traditional" ? 400 : 800;
+  const cap = desk === "traditional" ? 400 : desk === "exchange" ? 450 : 500;
+  let hiddenPhantom = 0;
   groups.forEach((g) => {
     if (!g.over || !g.under) return;
     const line = Number(g.sample.line);
@@ -6962,13 +7333,91 @@ function arbPairs(rows) {
     }
     if (!bestOver || !bestUnder || bestOver.book === bestUnder.book) return;
     const sum = bestOver.ip + bestUnder.ip;
-    if (sum >= 99.5 || sum < 90) return;
+    if (sum >= 99.5 || sum < 86) return;
     const arb = +(((100 / sum) - 1) * 100).toFixed(2);
+    if (desk === "exchange" && arb > 8 && !state.arbShowUnverified) {
+      hiddenPhantom += 1;
+      return;
+    }
     const overStake = +(bestOver.ip / sum * 100).toFixed(1);
     const underStake = +(bestUnder.ip / sum * 100).toFixed(1);
-    out.push({ ...g.sample, over: bestOver, under: bestUnder, arb, overStake, underStake });
+    const pair = { ...g.sample, over: bestOver, under: bestUnder, arb, overStake, underStake };
+    pair._arbKey = arbPairKey(pair);
+    out.push(pair);
   });
+  state._arbHiddenPhantom = hiddenPhantom;
   return out.sort((a, b) => b.arb - a.arb);
+}
+
+async function verifyArbPairLive(pair) {
+  if (!pair || !pair._arbKey) return;
+  const pmOver = pair.over?.book === "polymarket" && pair.over?.slug;
+  const pmUnder = pair.under?.book === "polymarket" && pair.under?.slug;
+  const slug = pmOver ? pair.over.slug : pmUnder ? pair.under.slug : "";
+  if (!slug) return;
+  state.arbLiveCache[pair._arbKey] = { status: "checking" };
+  try {
+    const resp = await fetch(`https://gamma-api.polymarket.com/markets?slug=${encodeURIComponent(slug)}`, { mode: "cors" });
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const list = await resp.json();
+    const m = Array.isArray(list) ? list[0] : null;
+    if (!m) throw new Error("Market not found");
+    const ask = m.bestAsk != null ? Number(m.bestAsk) : null;
+    const bid = m.bestBid != null ? Number(m.bestBid) : null;
+    let overPrice = pair.over.price;
+    let underPrice = pair.under.price;
+    if (pmOver) {
+      if (ask == null || !(ask >= 0.02 && ask <= 0.98)) {
+        state.arbLiveCache[pair._arbKey] = { status: "gone", reason: "No ask", checkedAt: Date.now() };
+        return;
+      }
+      overPrice = centsToAmerican(ask * 100);
+    }
+    if (pmUnder) {
+      const noAsk = bid != null ? +(1 - bid).toFixed(4) : null;
+      if (noAsk == null || !(noAsk >= 0.02 && noAsk <= 0.98)) {
+        state.arbLiveCache[pair._arbKey] = { status: "gone", reason: "No ask", checkedAt: Date.now() };
+        return;
+      }
+      underPrice = centsToAmerican(noAsk * 100);
+    }
+    const oip = bookImplied(overPrice);
+    const uip = bookImplied(underPrice);
+    if (oip == null || uip == null) {
+      state.arbLiveCache[pair._arbKey] = { status: "gone", reason: "No quote", checkedAt: Date.now() };
+      return;
+    }
+    const sum = oip + uip;
+    const liveArb = +(((100 / sum) - 1) * 100).toFixed(2);
+    state.arbLiveCache[pair._arbKey] = {
+      status: liveArb > 0 ? "live" : "gone",
+      overPrice,
+      underPrice,
+      arb: liveArb,
+      overStake: +(oip / sum * 100).toFixed(1),
+      underStake: +(uip / sum * 100).toFixed(1),
+      checkedAt: Date.now(),
+    };
+  } catch (_) {
+    state.arbLiveCache[pair._arbKey] = { status: "error", checkedAt: Date.now() };
+  }
+}
+
+async function verifyVisibleArbsLive() {
+  if (state.arbVerifying) return;
+  const pairs = (state._lastArbPairs || []).filter((p) => (p.over?.liveEligible || p.under?.liveEligible)).slice(0, 8);
+  if (!pairs.length) {
+    if (typeof toast === "function") toast("No live-verifiable Polymarket legs on screen right now.");
+    return;
+  }
+  state.arbVerifying = true;
+  render();
+  try {
+    await Promise.all(pairs.map((p) => verifyArbPairLive(p)));
+  } finally {
+    state.arbVerifying = false;
+    render();
+  }
 }
 
 function viewOffer(row) {
@@ -7486,32 +7935,85 @@ function render(full) {
     const wrap = $("arbStakeWrap");
     if (wrap) wrap.hidden = false;
     const pairs = arbPairs(filterBasic(all));
+    state._lastArbPairs = pairs;
     const stake = Number($("arbStake")?.value || 10);
-    const deskName = { dfs: "DFS", exchange: "Exchange", cross: "DFS vs books", traditional: "Traditional" }[arbDesk()] || "Traditional";
-    document.querySelectorAll("#arbDesk [data-arb]").forEach((b) => b.classList.toggle("on", b.dataset.arb === arbDesk()));
+    const desk = arbDesk();
+    const deskName = { dfs: "DFS", exchange: "Exchange", cross: "DFS vs books", traditional: "Traditional" }[desk] || "Traditional";
+    document.querySelectorAll("#arbDesk [data-arb]").forEach((b) => b.classList.toggle("on", b.dataset.arb === desk));
+
+    const banner = $("arbBanner");
+    if (banner) {
+      banner.hidden = false;
+      const ageMin = dataAgeMinutes();
+      const ageCls = ageMin == null ? "warm" : ageMin <= 10 ? "fresh" : ageMin <= 20 ? "warm" : "stale";
+      const ageLabel = ageMin == null ? "Snapshot age unknown" : ageMin < 1 ? "Snapshot: just now" : `Snapshot: ${ageMin}m ago`;
+      const liveEligibleCount = pairs.filter((p) => p.over?.liveEligible || p.under?.liveEligible).length;
+      const note = desk === "exchange"
+        ? "Peer-to-peer exchange limit orders move in seconds. Exact lines only; Kalshi priced off executable asks."
+        : "Exact-line arbitrage pairs from the latest odds snapshot. Verify prices on-site before placing.";
+      const hiddenCnt = state._arbHiddenPhantom || 0;
+      const unvToggle = (desk === "exchange" && (hiddenCnt > 0 || state.arbShowUnverified))
+        ? `<label class="chk" style="font-size:11.5px"><input type="checkbox" id="arbShowUnverified" ${state.arbShowUnverified ? "checked" : ""} /> Show &gt;8% unverified${hiddenCnt ? ` (${hiddenCnt})` : ""}</label>`
+        : "";
+      const verifyBtn = desk === "exchange"
+        ? `<button type="button" class="arb-verify-btn" id="arbVerifyAll" ${state.arbVerifying ? "disabled" : ""} title="Fetch live executable asks from Polymarket public API">${state.arbVerifying ? "Checking live…" : (liveEligibleCount ? `Verify live (${liveEligibleCount})` : "Verify live")}</button>`
+        : "";
+      banner.innerHTML = `<div class="arb-banner-left">
+        <span class="arb-fresh-pill ${ageCls}">${escapeHtml(ageLabel)}</span>
+        <span class="arb-banner-note">${escapeHtml(note)}</span>
+      </div>
+      <div class="arb-banner-right">${unvToggle}${verifyBtn}</div>`;
+    }
+
+    const ageMin = dataAgeMinutes();
+    const resolvePair = (p) => {
+      const live = state.arbLiveCache?.[p._arbKey];
+      const overPrice = live && live.overPrice != null ? live.overPrice : p.over.price;
+      const underPrice = live && live.underPrice != null ? live.underPrice : p.under.price;
+      const arbVal = live && live.arb != null ? live.arb : p.arb;
+      const overStake = live && live.overStake != null ? live.overStake : p.overStake;
+      const underStake = live && live.underStake != null ? live.underStake : p.underStake;
+      const hasLiveCheck = !!(p.over?.liveEligible || p.under?.liveEligible);
+      let statusHtml = "";
+      if (live?.status === "checking") statusHtml = `<span class="arb-status-pill snap">Checking…</span>`;
+      else if (live?.status === "live") statusHtml = `<span class="arb-status-pill live">Live ✓</span>`;
+      else if (live?.status === "gone") statusHtml = `<span class="arb-status-pill gone">Moved / Gone</span>`;
+      else if (live?.status === "error") statusHtml = `<span class="arb-status-pill warn">Check failed</span>`;
+      else if (arbVal > 5 || (desk === "exchange" && ageMin != null && ageMin > 20)) statusHtml = `<span class="arb-status-pill warn">Stale / Verify</span>`;
+      else if (desk === "exchange") statusHtml = `<span class="arb-status-pill snap">Snapshot</span>`;
+      return { live, overPrice, underPrice, arbVal, overStake, underStake, hasLiveCheck, statusHtml };
+    };
+
     $("count").textContent = `${pairs.length} ${deskName} arbs`;
     $("empty").style.display = pairs.length ? "none" : "block";
-    $("empty").textContent = arbDesk() === "cross"
+    $("empty").textContent = desk === "cross"
       ? "No DFS vs sportsbook arb at the same number. One side has to be PrizePicks, Underdog, Pick6, Dabble, or Betr, and the other a traditional book."
-      : `No ${deskName} arbitrage pairs right now. Over and under have to be different books at the same line.`;
+      : `No ${deskName} arbitrage pairs right now. Over and under have to be different books at the exact same line.`;
     $("headrow").innerHTML = `<th>Player</th><th>Stat</th><th>Line</th><th>Over</th><th>Under</th><th>Arb</th><th>$ on Over</th><th>$ on Under</th><th>Profit</th>`;
     $("tbody").innerHTML = pairs.slice(0, 100).map((p) => {
       const om = BOOK_BY_KEY[p.over.book];
       const um = BOOK_BY_KEY[p.under.book];
-      const overDol = +(stake * p.overStake / 100).toFixed(2);
-      const underDol = +(stake * p.underStake / 100).toFixed(2);
-      const profit = +(stake * p.arb / 100).toFixed(2);
+      const rv = resolvePair(p);
+      const overDol = +(stake * rv.overStake / 100).toFixed(2);
+      const underDol = +(stake * rv.underStake / 100).toFixed(2);
+      const profit = +(stake * rv.arbVal / 100).toFixed(2);
+      const arbCls = rv.arbVal > 0 ? "pct good" : "pct bad";
+      const overActs = exchangeLegActionsHtml(p, p.over.book, "Over", rv.overPrice, p.over);
+      const underActs = exchangeLegActionsHtml(p, p.under.book, "Under", rv.underPrice, p.under);
+      const chkBtn = rv.hasLiveCheck
+        ? `<button type="button" class="ex-mini-btn live-chk" data-arb-verify="${escapeHtml(p._arbKey)}" title="Verify live Polymarket ask">Check live</button>`
+        : "";
       return `<tr>
         <td><div class="player-row">${headshotTag(p.headshot)}<button type="button" class="player-btn" data-player="${escapeHtml(p.player)}" data-eid="${escapeHtml(p.event_id || "")}" data-market="${escapeHtml(p.market || "")}" data-side="Over">${escapeHtml(p.player)}${posTag(p)}</button></div>
           <div class="game"><span class="sport-tag ${escapeHtml(String(p.sport || "").toLowerCase())}">${escapeHtml(p.sport || "")}</span> ${escapeHtml(matchup(p))}</div></td>
         <td>${escapeHtml(p.stat)}</td>
         <td class="line-num">${p.line ?? ""}</td>
-        <td>${om ? bookMark(om, "sm") : ""} ${american(p.over.price)}</td>
-        <td>${um ? bookMark(um, "sm") : ""} ${american(p.under.price)}</td>
-        <td><span class="pct good">${p.arb}%</span></td>
-        <td>$${overDol}</td>
-        <td>$${underDol}</td>
-        <td><span class="pct good">$${profit}</span></td>
+        <td><div class="arb-leg-cell"><div class="arb-leg-top">${om ? bookMark(om, "sm") : ""} ${american(rv.overPrice)}</div>${overActs ? `<div class="arb-leg-actions">${overActs}</div>` : ""}</div></td>
+        <td><div class="arb-leg-cell"><div class="arb-leg-top">${um ? bookMark(um, "sm") : ""} ${american(rv.underPrice)}</div>${underActs ? `<div class="arb-leg-actions">${underActs}</div>` : ""}</div></td>
+        <td><span class="${arbCls}">${rv.arbVal}%</span>${rv.statusHtml}${chkBtn ? `<div style="margin-top:3px">${chkBtn}</div>` : ""}</td>
+        <td>${overDol}</td>
+        <td>${underDol}</td>
+        <td><span class="${arbCls}">${profit >= 0 ? "$" + profit : "-$" + Math.abs(profit)}</span></td>
       </tr>`;
     }).join("");
     if (effectiveLayout() === "cards") {
@@ -7521,10 +8023,17 @@ function render(full) {
           ? pairs.slice(0, 80).map((p) => {
               const om = BOOK_BY_KEY[p.over.book];
               const um = BOOK_BY_KEY[p.under.book];
-              const overDol = +(stake * p.overStake / 100).toFixed(2);
-              const underDol = +(stake * p.underStake / 100).toFixed(2);
-              const profit = +(stake * p.arb / 100).toFixed(2);
-              return `<article class="pcard up">
+              const rv = resolvePair(p);
+              const overDol = +(stake * rv.overStake / 100).toFixed(2);
+              const underDol = +(stake * rv.underStake / 100).toFixed(2);
+              const profit = +(stake * rv.arbVal / 100).toFixed(2);
+              const arbCls = rv.arbVal > 0 ? "pct good" : "pct bad";
+              const overActs = exchangeLegActionsHtml(p, p.over.book, "Over", rv.overPrice, p.over);
+              const underActs = exchangeLegActionsHtml(p, p.under.book, "Under", rv.underPrice, p.under);
+              const chkBtn = rv.hasLiveCheck
+                ? `<button type="button" class="ex-mini-btn live-chk" data-arb-verify="${escapeHtml(p._arbKey)}">Check live</button>`
+                : "";
+              return `<article class="pcard ${rv.arbVal > 0 ? "up" : "down"}">
                 <div class="pcard-top">
                   ${headshotTag(p.headshot)}
                   <div class="pcard-id">
@@ -7534,16 +8043,17 @@ function render(full) {
                 </div>
                 <button type="button" class="pcard-hero" data-player="${escapeHtml(p.player)}" data-eid="${escapeHtml(p.event_id || "")}" data-market="${escapeHtml(p.market || "")}" data-side="Over" data-line="${escapeHtml(String(p.line ?? ""))}">
                   <div class="pcard-play"><div><div class="pcard-num">${p.line ?? "—"}</div><div class="pcard-stat">${escapeHtml(p.stat || "")}</div></div></div>
-                  <div class="pcard-score"><b class="pct good">${p.arb}%</b><span>+$${profit} on $${stake}</span></div>
+                  <div class="pcard-score"><b class="${arbCls}">${rv.arbVal}%</b><span>${profit >= 0 ? "+$" + profit : "-$" + Math.abs(profit)} on ${stake}</span></div>
                 </button>
+                ${(rv.statusHtml || chkBtn) ? `<div style="display:flex;align-items:center;gap:6px;margin:4px 0 6px;flex-wrap:wrap">${rv.statusHtml}${chkBtn}</div>` : ""}
                 <div class="pcard-legs">
                   <div class="pcard-leg">
                     <span class="pcard-leg-l">${sideTag("Over")} ${om ? bookMark(om, "sm") + " " + escapeHtml(om.name) : escapeHtml(p.over.book)}</span>
-                    <span class="pcard-leg-r"><b>${american(p.over.price)}</b><span>Bet $${overDol}</span></span>
+                    <span class="pcard-leg-r"><b>${american(rv.overPrice)}</b><span>Bet ${overDol}</span>${overActs}</span>
                   </div>
                   <div class="pcard-leg">
                     <span class="pcard-leg-l">${sideTag("Under")} ${um ? bookMark(um, "sm") + " " + escapeHtml(um.name) : escapeHtml(p.under.book)}</span>
-                    <span class="pcard-leg-r"><b>${american(p.under.price)}</b><span>Bet $${underDol}</span></span>
+                    <span class="pcard-leg-r"><b>${american(rv.underPrice)}</b><span>Bet ${underDol}</span>${underActs}</span>
                   </div>
                 </div>
               </article>`;
@@ -7707,7 +8217,7 @@ function render(full) {
     const lineTxt = displayLine(r);
     const edge = rowEdge(r);
     const sig = alignedSignal(r, { line: lineTxt, edge });
-    const kv = rowKalshiVol(r);
+    const kv = rowExchangeVol(r);
     const conf = confidenceCueHtml(r, { edge, sig, kv });
     return `
       <tr class="${sig ? "is-aligned" : ""}">
@@ -7722,7 +8232,7 @@ function render(full) {
         <td>${tierBadge(r)}</td>
         <td><span class="${pctClass(hitPct(r))}">${hitPct(r) != null ? hitPct(r).toFixed(1) + "%" : "—"}</span></td>
         <td class="edge-cell ${edge >= 0 ? "" : "muted"}"><span class="${edgeClass(edge)}">${edge == null ? "—" : (edge > 0 ? "+" : "") + edge.toFixed(1)}</span>${edgeNote(r)}${r.dfs?.prizepicks ? `<button type="button" class="slip-add" data-eid="${escapeHtml(r.event_id || "")}" data-player="${escapeHtml(r.player)}" data-stat="${escapeHtml(r.stat)}" data-line="${r.line ?? ""}" data-side="${escapeHtml(r.side)}">+ slip</button>` : ""}${likeButton(pickFromRow(r, viewOffer(r)), "row")}</td>
-        <td class="vol-cell">${kv ? volBadgeHtml(kv.dollar, { pct: kv.vol_pct }) : `<span class="muted">—</span>`}</td>
+        <td class="vol-cell">${kv ? volBadgeHtml(kv.dollar, { pct: kv.vol_pct, source: kv.source, kalshi: kv.kalshi, polymarket: kv.polymarket }) : `<span class="muted">—</span>`}</td>
         ${bestCell(r)}
         ${cols.map((b) => bookCell(r, b.key)).join("")}
       </tr>`;
@@ -7876,11 +8386,11 @@ function playerCards(rows) {
   const byVol = state.sortKey === "kalshi_vol";
   const cards = [...groups.values()].map((list) => {
     if (byVol) {
-      list.sort((a, b) => (rowKalshiVol(b)?.dollar ?? -1) - (rowKalshiVol(a)?.dollar ?? -1) || (rowEdge(b) ?? -99) - (rowEdge(a) ?? -99));
+      list.sort((a, b) => (rowExchangeVol(b)?.dollar ?? -1) - (rowExchangeVol(a)?.dollar ?? -1) || (rowEdge(b) ?? -99) - (rowEdge(a) ?? -99));
     } else {
       list.sort((a, b) => (rowEdge(b) ?? -99) - (rowEdge(a) ?? -99));
     }
-    return { best: rowEdge(list[0]), vol: rowKalshiVol(list[0])?.dollar ?? -1, list };
+    return { best: rowEdge(list[0]), vol: rowExchangeVol(list[0])?.dollar ?? -1, list };
   }).sort((a, b) => byVol
     ? (b.vol - a.vol) || ((b.best ?? -99) - (a.best ?? -99))
     : (b.best ?? -99) - (a.best ?? -99));
@@ -7889,7 +8399,7 @@ function playerCards(rows) {
     const top = list[0];
     const topEdge = rowEdge(top);
     const topSig = alignedSignal(top, { line: displayLine(top), edge: topEdge });
-    const topKv = rowKalshiVol(top);
+    const topKv = rowExchangeVol(top);
     const topConf = confidenceCueHtml(top, { edge: topEdge, sig: topSig, kv: topKv });
     const tone = topEdge == null ? "" : topEdge >= 0 ? "up" : "down";
     const hero = `<button type="button" class="pcard-hero" data-player="${escapeHtml(top.player)}" data-eid="${escapeHtml(top.event_id || "")}" data-market="${escapeHtml(top.market || "")}" data-side="${escapeHtml(top.side)}" data-line="${escapeHtml(String(displayLine(top) ?? top.line ?? ""))}">
@@ -7920,7 +8430,7 @@ function playerCards(rows) {
           <div class="pcard-sub"><span class="sport-tag ${escapeHtml(String(top.sport || "").toLowerCase())}">${escapeHtml(top.sport || "")}</span>${escapeHtml(matchup(top))} · ${escapeHtml(fmtWhen(top.commence_time))}</div>
         </div>
       </div>
-      ${(topSig || topKv || topConf) ? `<div class="pcard-aligned">${topSig ? alignedBadgeHtml(topSig) : ""}${topKv ? volBadgeHtml(topKv.dollar, { pct: topKv.vol_pct }) : ""}${topConf}</div>` : ""}
+      ${(topSig || topKv || topConf) ? `<div class="pcard-aligned">${topSig ? alignedBadgeHtml(topSig) : ""}${topKv ? volBadgeHtml(topKv.dollar, { pct: topKv.vol_pct, source: topKv.source, kalshi: topKv.kalshi, polymarket: topKv.polymarket }) : ""}${topConf}</div>` : ""}
       ${hero}
       ${lines ? `<div class="pcard-lines">${lines}</div>` : ""}
       ${more}
@@ -8099,6 +8609,45 @@ document.addEventListener("click", (e) => {
   if (!vol) return;
   state.volFilter = vol.dataset.vol;
   renderVolume();
+});
+
+document.addEventListener("click", (e) => {
+  const vsrc = e.target.closest("#volSourcePicks [data-vsrc]");
+  if (vsrc) {
+    state.volSource = vsrc.dataset.vsrc || "all";
+    renderVolume();
+    return;
+  }
+  const cpBtn = e.target.closest(".copy-bet-btn");
+  if (cpBtn) {
+    e.preventDefault();
+    e.stopPropagation();
+    copyBetText(cpBtn.dataset.copy || "", cpBtn);
+    return;
+  }
+  if (e.target.closest("#arbVerifyAll")) {
+    e.preventDefault();
+    verifyVisibleArbsLive();
+    return;
+  }
+  const rowChk = e.target.closest("[data-arb-verify]");
+  if (rowChk) {
+    e.preventDefault();
+    const key = rowChk.dataset.arbVerify;
+    const pair = (state._lastArbPairs || []).find((p) => p._arbKey === key);
+    if (pair) {
+      verifyArbPairLive(pair).then(() => render());
+      render();
+    }
+    return;
+  }
+});
+
+document.addEventListener("change", (e) => {
+  if (e.target && e.target.id === "arbShowUnverified") {
+    state.arbShowUnverified = !!e.target.checked;
+    render();
+  }
 });
 
 $("bookPicks").addEventListener("click", (e) => {
@@ -9289,20 +9838,57 @@ function openPlayerPopup(player, eventId, market, side, line, book) {
       · PP as UD ${focus.fantasy_cmp.pp_as_ud ?? "—"}.
     </div>` : ""}
     ${lineBoardHtml(quoteRows, focus)}
-    <div style="margin:12px 0 8px;display:flex;gap:8px;flex-wrap:wrap">
+    <div class="ex-popup-links" style="margin:12px 0 8px">
       <button type="button" class="tab on" id="popupSlip">Add to PP slip</button>
       <a class="tab" href="${ppSlipLink(focus)}" target="_blank" rel="noopener">Open this pick in PrizePicks</a>
+      ${(() => {
+        const out = [];
+        const ko = kalshiOffer(focus);
+        const kUrl = ko?.url || (kProps[0] ? kalshiMarketUrl(kProps[0]) : "");
+        if (kUrl) out.push(`<a class="tab" href="${escapeHtml(kUrl)}" target="_blank" rel="noopener">Kalshi ↗</a>`);
+        const pmHit = polymarketMatch(focus);
+        if (pmHit?.market) {
+          out.push(`<a class="tab" href="${escapeHtml(polymarketUrl(pmHit.market))}" target="_blank" rel="noopener">Polymarket ↗</a>`);
+        } else if (focus.books?.polymarket) {
+          out.push(`<a class="tab" href="${EXCHANGE_SITE_URLS.polymarket}" target="_blank" rel="noopener">Polymarket ↗</a>`);
+        }
+        if (focus.books?.novig?.price != null) {
+          const cp = exchangeCopyText(focus, "novig", focus.side, focus.books.novig.price);
+          out.push(`<button type="button" class="tab copy-bet-btn" data-copy="${escapeHtml(cp)}">Copy Novig</button><a class="tab" href="${EXCHANGE_SITE_URLS.novig}" target="_blank" rel="noopener">Novig ↗</a>`);
+        }
+        if (focus.books?.prophetx?.price != null) {
+          const cp = exchangeCopyText(focus, "prophetx", focus.side, focus.books.prophetx.price);
+          out.push(`<button type="button" class="tab copy-bet-btn" data-copy="${escapeHtml(cp)}">Copy ProphetX</button><a class="tab" href="${EXCHANGE_SITE_URLS.prophetx}" target="_blank" rel="noopener">ProphetX ↗</a>`);
+        }
+        return out.join("");
+      })()}
     </div>
-    ${kProps.length ? `<h4 style="margin:16px 0 8px">Kalshi volume</h4>
+    ${kProps.length ? `<h4 style="margin:16px 0 8px"><span class="vol-src-tag kal">KAL</span>Kalshi volume</h4>
       <table class="popup-table">
         <thead><tr><th>Market</th><th>Yes ¢</th><th>$ Vol</th><th>% game</th></tr></thead>
         <tbody>${kProps.slice(0, 8).map((m) => `<tr>
-          <td>${escapeHtml((m.title || "").slice(0, 64))}</td>
+          <td><a class="mkt-link" href="${escapeHtml(kalshiMarketUrl(m))}" target="_blank" rel="noopener">${escapeHtml((m.title || "").slice(0, 64))}<span class="ext-arr">↗</span></a></td>
           <td>${m.implied != null ? m.implied + "¢" : "—"}</td>
           <td>${moneyShort(m.dollar) || "—"}</td>
           <td>${m.pct_event != null ? m.pct_event + "%" : "—"}</td>
         </tr>`).join("")}</tbody>
       </table>` : ""}
+    ${(() => {
+      const pKey = nameKey(focus.player);
+      const pmList = (state.pmByFull?.get(pKey) || []).filter((m) => Number(m.dollar || 0) > 0 || Number(m.liquidity || 0) > 0)
+        .slice().sort((a, b) => (Number(b.dollar) || 0) - (Number(a.dollar) || 0));
+      if (!pmList.length) return "";
+      return `<h4 style="margin:16px 0 8px"><span class="vol-src-tag pm">PM</span>Polymarket volume</h4>
+      <table class="popup-table">
+        <thead><tr><th>Market</th><th>Yes ¢</th><th>$ Vol</th><th>24h $</th></tr></thead>
+        <tbody>${pmList.slice(0, 8).map((m) => `<tr>
+          <td><a class="mkt-link" href="${escapeHtml(polymarketUrl(m))}" target="_blank" rel="noopener">${escapeHtml((m.title || "").slice(0, 64))}<span class="ext-arr">↗</span></a></td>
+          <td>${m.implied != null ? m.implied + "¢" : "—"}</td>
+          <td>${moneyShort(m.dollar) || "—"}</td>
+          <td>${moneyShort(m.dollar_24h) || "—"}</td>
+        </tr>`).join("")}</tbody>
+      </table>`;
+    })()}
     ${others.length ? `<h4 style="margin:16px 0 8px">Other standard-ish lines</h4>
     <div class="corr-why">Click a row to open that bet.</div>
     <table class="popup-table">
@@ -9877,6 +10463,12 @@ async function loadData(opts = {}) {
         spread: boards.flatMap((b) => b.kalshi?.spread || []),
         total: boards.flatMap((b) => b.kalshi?.total || []),
         props: boards.flatMap((b) => b.kalshi?.props || []),
+      },
+      polymarket: {
+        ml: boards.flatMap((b) => b.polymarket?.ml || []),
+        spread: boards.flatMap((b) => b.polymarket?.spread || []),
+        total: boards.flatMap((b) => b.polymarket?.total || []),
+        props: boards.flatMap((b) => b.polymarket?.props || []),
       },
     };
     bootMark("slate");

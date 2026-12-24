@@ -3559,3 +3559,133 @@ th.sort-desc::after {
 .hot-toggle[hidden] {
   display: none !important;
 }
+
+
+/* === Exchange Volume, Arb Freshness & Direct Links === */
+.vol-src-tag {
+  display: inline-block;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 1px 4px;
+  border-radius: 4px;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+.vol-src-tag.kal { background: rgba(16, 185, 129, 0.16); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.35); }
+.vol-src-tag.pm { background: rgba(59, 130, 246, 0.18); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.38); }
+.vol-src-tag.both { background: rgba(168, 85, 247, 0.18); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.38); }
+
+.mkt-link {
+  color: inherit;
+  text-decoration: none;
+  border-bottom: 1px dotted rgba(148, 163, 184, 0.45);
+  transition: color 0.12s ease, border-color 0.12s ease;
+}
+.mkt-link:hover { color: #93c5fd; border-bottom-color: #93c5fd; }
+.mkt-link .ext-arr { font-size: 10px; opacity: 0.72; margin-left: 3px; }
+
+.arb-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  margin: 0 0 10px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  font-size: 12.5px;
+}
+.arb-banner[hidden] { display: none !important; }
+.arb-banner-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-width: 0;
+}
+.arb-banner-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.arb-fresh-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-weight: 700;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.arb-fresh-pill.fresh { background: rgba(16, 185, 129, 0.16); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.38); }
+.arb-fresh-pill.warm { background: rgba(245, 158, 11, 0.16); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.4); }
+.arb-fresh-pill.stale { background: rgba(239, 68, 68, 0.16); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.4); }
+.arb-banner-note { color: var(--muted, #94a3b8); font-size: 12px; }
+
+.arb-verify-btn {
+  padding: 5px 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(59, 130, 246, 0.45);
+  background: rgba(59, 130, 246, 0.16);
+  color: #93c5fd;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.arb-verify-btn:hover:not(:disabled) { background: rgba(59, 130, 246, 0.28); }
+.arb-verify-btn:disabled { opacity: 0.6; cursor: wait; }
+
+.arb-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  white-space: nowrap;
+  margin-left: 5px;
+}
+.arb-status-pill.live { background: rgba(16, 185, 129, 0.18); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.42); }
+.arb-status-pill.gone { background: rgba(239, 68, 68, 0.18); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.42); }
+.arb-status-pill.warn { background: rgba(245, 158, 11, 0.18); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.42); }
+.arb-status-pill.snap { background: rgba(148, 163, 184, 0.12); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.25); }
+
+.arb-leg-cell { display: flex; flex-direction: column; gap: 3px; }
+.arb-leg-top { display: inline-flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.arb-leg-actions { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+
+.ex-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(30, 41, 59, 0.72);
+  color: #cbd5e1;
+  font-size: 10.5px;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.ex-mini-btn:hover { border-color: rgba(147, 197, 253, 0.6); color: #fff; background: rgba(51, 65, 85, 0.85); }
+.ex-mini-btn.live-chk { border-color: rgba(59, 130, 246, 0.42); color: #93c5fd; }
+.ex-mini-btn.copied { border-color: rgba(16, 185, 129, 0.55); color: #34d399; }
+
+.ex-popup-links { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+
+@media (max-width: 720px) {
+  .arb-banner { padding: 9px 10px; font-size: 12px; }
+  .vol-bar { flex-wrap: wrap; }
+  .ex-mini-btn { font-size: 10px; padding: 2px 5px; }
+}

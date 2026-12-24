@@ -8,13 +8,13 @@
   <link rel="icon" type="image/png" href="./favicon-32.png" sizes="32x32" />
   <link rel="icon" type="image/png" href="./favicon-16.png" sizes="16x16" />
   <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
-  <link rel="manifest" href="./manifest.json?v=1224ux" />
+  <link rel="manifest" href="./manifest.json?v=1224ex" />
   <meta name="theme-color" content="#0a101c" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="+EV Dashboard" />
-  <link rel="stylesheet" href="./styles.css?v=1224ux" />
+  <link rel="stylesheet" href="./styles.css?v=1224ex" />
 </head>
 <body>
   <div id="loader" class="loader boot-mode">
@@ -186,7 +186,7 @@
       <select id="sortSelect" aria-label="Sort props" title="Sort main board">
         <option value="ev">Sort: Edge</option>
         <option value="pct_to_hit">Sort: % to Hit</option>
-        <option value="kalshi_vol">Sort: Kalshi Volume</option>
+        <option value="kalshi_vol">Sort: Exchange Volume</option>
         <option value="line">Sort: Line</option>
         <option value="player">Sort: Player</option>
       </select>
@@ -211,6 +211,8 @@
       </div>
       <div class="books-picks" id="bookPicks"></div>
     </div>
+
+    <div class="arb-banner" id="arbBanner" hidden></div>
 
     <div class="table-wrap" id="propsWrap">
       <table>
@@ -373,8 +375,10 @@
     </div>
 
     <div class="table-wrap" id="volumeWrap" style="display:none">
-      <div class="books-bar" style="margin:0 0 10px">
-        <div class="books-label">Volume</div>
+      <div class="books-bar vol-bar" style="margin:0 0 10px">
+        <div class="books-label">Source</div>
+        <div class="books-picks" id="volSourcePicks"></div>
+        <div class="books-label" style="margin-left:8px">Market</div>
         <div class="books-picks" id="volPicks"></div>
       </div>
       <table>
@@ -638,7 +642,7 @@
     <div class="popup-card" id="popupCard"></div>
   </div>
   <div id="flagTip" class="flag-tip" hidden></div>
-  <script src="./app.js?v=1224ux"></script>
+  <script src="./app.js?v=1224ex"></script>
   <div id="tourRoot" hidden aria-hidden="true">
     <div class="tour-blocker cut" id="tourBlocker"></div>
     <div id="tourSpot" hidden></div>
@@ -657,6 +661,6 @@
       </div>
     </div>
   </div>
-  <script src="./howto.js?v=1224ux"></script>
+  <script src="./howto.js?v=1224ex"></script>
 </body>
 </html>
