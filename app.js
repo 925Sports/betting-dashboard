@@ -206,6 +206,52 @@ function dfsOfferAtRowLine(row) {
   const dfs = row?.dfs || {};
   return Object.values(dfs).some((o) => o && (o.line == null || sameExactLine(o.line, row.line)));
 }
+// Missing-line guard: a site that has no line is sometimes stored as 0 (or "").
+// Number(null) === 0 and Number("") === 0, so check the raw value first. A real
+// posted line is a finite number strictly > 0 (0.25 / 0.5 lines stay valid).
+function postedLineNumber(v) {
+  if (v == null) return null;
+  if (typeof v === "string" && v.trim() === "") return null;
+  if (typeof v !== "number" && typeof v !== "string") return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+// True only when an offer explicitly carries a bogus line (0, negative, "", NaN).
+// Offers with no line at all (null / absent, e.g. price-only moneylines or Anytime TD) are left alone.
+function offerHasZeroLine(o) {
+  if (!o || typeof o !== "object" || !("line" in o)) return false;
+  const v = o.line;
+  if (v == null) return false;
+  return postedLineNumber(v) == null;
+}
+// Root cleanup on load: drop every DFS/book offer whose line is <= 0 / blank, and
+// clear fantasy comparisons built from a 0 Underdog line, so "0" lines never reach
+// Middles, Underdog, Game Preview Best Bets, Bet Slips, or any other view.
+function stripZeroLineOffers(props) {
+  if (!Array.isArray(props)) return props;
+  props.forEach((r) => {
+    if (!r || typeof r !== "object") return;
+    ["dfs", "books"].forEach((grp) => {
+      const m = r[grp];
+      if (!m || typeof m !== "object") return;
+      Object.keys(m).forEach((k) => {
+        if (offerHasZeroLine(m[k])) delete m[k];
+      });
+    });
+    const f = r.fantasy_cmp;
+    if (f && typeof f === "object") {
+      const udBad = (f.ud != null && postedLineNumber(f.ud) == null) || (f.ud_as_pp != null && postedLineNumber(f.ud_as_pp) == null);
+      if (udBad || (!r.dfs?.underdog && (f.ud != null || f.ud_as_pp != null) && postedLineNumber(f.ud ?? f.ud_as_pp) == null)) {
+        delete f.ud;
+        delete f.ud_as_pp;
+        delete f.diff_pp;
+        delete f.diff_ud;
+      }
+    }
+  });
+  return props;
+}
+
 function repairMismatchedPpRows(props) {
   if (!Array.isArray(props) || !props.length) return props;
   const nkey = (r) => `${normName(r.player)}|${normName(r.stat)}|${r.side || ""}`;
@@ -2869,6 +2915,7 @@ function isYesNoLongshot(r) {
 function isStandardUd(r) {
   const u = r.dfs?.underdog;
   if (!u || u.line == null) return false;
+  if (postedLineNumber(u.line) == null) return false;
   if (u.source !== "filter") return false;
   if (r.is_alternate) return false;
   if (isYesNoLongshot(r)) return false;
@@ -7790,23 +7837,21 @@ function betCardHtml(p, i) {
 
 function dfsPostedLine(row, book) {
   if (book === "prizepicks" || book === "underdog" || book === "pick6") {
-    const n = Number(row?.dfs?.[book]?.line);
-    return Number.isFinite(n) ? n : null;
+    return postedLineNumber(row?.dfs?.[book]?.line);
   }
   const src = bookOffer(row, book);
-  const n = Number(src?.line);
-  return Number.isFinite(n) ? n : null;
+  return postedLineNumber(src?.line);
 }
 
 function middleLine(row, book) {
   const raw = dfsPostedLine(row, book);
-  if (raw == null) return null;
+  if (raw == null || !(raw > 0)) return null;
   const sport = String(row?.sport || "").toUpperCase();
   const footballFantasy = book === "underdog" && isFantasyStat(row?.stat) && (sport === "NFL" || sport === "CFB");
   if (!footballFantasy) return { line: raw, raw, converted: false, recs: null };
   const cmp = fantasyCmp(row);
-  const adj = Number(cmp?.ud_as_pp);
-  if (Number.isFinite(adj)) return { line: adj, raw, converted: adj !== raw, recs: cmp.recs ?? null };
+  const adj = postedLineNumber(cmp?.ud_as_pp);
+  if (adj != null) return { line: adj, raw, converted: adj !== raw, recs: cmp.recs ?? null };
   return { line: raw, raw, converted: false, recs: cmp?.recs ?? null, missing: true };
 }
 
@@ -7899,7 +7944,7 @@ function middleBoard(rows) {
       list.forEach((r) => {
         if (!isStandardMiddleLine(r, book)) return;
         const hit = middleLine(r, book);
-        if (!hit) return;
+        if (!hit || !(hit.line > 0) || !(hit.raw > 0)) return;
         const key = hit.line;
         if (!counts.has(key)) counts.set(key, { line: hit.line, raw: hit.raw, converted: hit.converted, recs: hit.recs, missing: hit.missing, rows: [] });
         const slot = counts.get(key);
@@ -7917,6 +7962,8 @@ function middleBoard(rows) {
       offers.push({ book, line: best.line, raw: best.raw, converted: best.converted, recs: best.recs, missing: best.missing, rows: best.rows });
     });
     if (offers.length < 2) return;
+    // Both sides of a middle must be real posted lines (> 0).
+    if (offers.some((o) => !(o.line > 0))) return;
     offers.sort((a, b) => a.line - b.line);
     const low = offers[0];
     const high = offers[offers.length - 1];
@@ -10444,7 +10491,8 @@ async function injectFantasyFromSheet(props) {
         || {};
       const udRow = sibs.find((r) => isFantasyStat(r.stat) && r.dfs?.underdog?.line != null);
       const edge = side === "Under" ? sheetPct(row["Edge % Under"]) : sheetPct(row["Edge % Over"]);
-      const udLine = udRow?.dfs?.underdog?.line ?? sheetNum(row["Underdog Line"]);
+      // The sheet stores "Underdog Line" as 0 when Underdog has no line for this player.
+      const udLine = postedLineNumber(udRow?.dfs?.underdog?.line) ?? postedLineNumber(sheetNum(row["Underdog Line"]));
       const dfs = {
         prizepicks: { line, price: -117, multiplier: null, id: String(row["Data ID"] || "").trim() },
       };
@@ -10613,6 +10661,7 @@ async function loadData(opts = {}) {
     };
     bootMark("slate");
     repairMismatchedPpRows(state.data.props || []);
+    stripZeroLineOffers(state.data.props || []);
     state.liveProps = (state.data.props || []).filter((r) => !hasStarted(r.commence_time));
     restoreSlip();
     pruneExpiredBets({ useActiveGames: true });
@@ -10631,6 +10680,7 @@ async function loadData(opts = {}) {
       if (gen !== loadGen || !Array.isArray(enriched)) return;
       state.data.props = enriched;
       repairMismatchedPpRows(state.data.props || []);
+      stripZeroLineOffers(state.data.props || []);
       state.liveProps = (state.data.props || []).filter((r) => !hasStarted(r.commence_time));
       render(true);
     }).catch(() => {});

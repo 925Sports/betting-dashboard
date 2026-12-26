@@ -441,6 +441,44 @@ def exact_line_match(a, b) -> bool:
     return abs(float(x) - float(y)) <= EXACT_LINE_TOL
 
 
+def _zero_line(v) -> bool:
+    """True when a line value is present but not a real posted line (<= 0 or blank/non-numeric).
+
+    None means "no line field" (price-only offers such as moneylines / Anytime TD) and is left alone.
+    Real small lines such as 0.25 / 0.5 are valid.
+    """
+    if v is None:
+        return False
+    if isinstance(v, str) and not v.strip():
+        return True
+    n = base.to_float(v)
+    return n is None or n <= 0
+
+
+def drop_zero_line_offers(rows):
+    """A site with no line is sometimes written as 0. Drop those DFS/book offers so a
+    missing line never shows up as a 0 line (Middles, Underdog, Game Preview, slips)."""
+    dropped = 0
+    for r in rows:
+        for grp in ("dfs", "books"):
+            offers = r.get(grp)
+            if not isinstance(offers, dict):
+                continue
+            for key in list(offers.keys()):
+                o = offers[key]
+                if isinstance(o, dict) and "line" in o and _zero_line(o.get("line")):
+                    del offers[key]
+                    dropped += 1
+        cmp = r.get("fantasy_cmp")
+        if isinstance(cmp, dict):
+            if any(cmp.get(k) is not None and _zero_line(cmp.get(k)) for k in ("ud", "ud_as_pp")):
+                for k in ("ud", "ud_as_pp", "diff_pp", "diff_ud"):
+                    cmp.pop(k, None)
+    if dropped:
+        print(f"Dropped {dropped} offers with line <= 0")
+    return rows
+
+
 def drop_mismatched_pp(rows):
     """A PrizePicks offer copied onto a sportsbook alternate-line row (same PP id / line,
     different row line) makes that alt row look like the PP bet and carries the alt
@@ -776,6 +814,8 @@ def apply_ud(row, ud_list):
     for u in ud_list or []:
         if not same_stat(u.get("stat"), row.get("stat")):
             continue
+        if u.get("line") is None or _zero_line(u.get("line")):
+            continue
         row["headshot"] = row.get("headshot") or u.get("headshot")
         price = u.get("over_price") if row.get("side") == "Over" else u.get("under_price")
         row.setdefault("dfs", {})["underdog"] = {
@@ -955,6 +995,8 @@ def enrich_props(rows, pp_rows, ud_rows, sport=""):
     for u in ud_rows:
         key = (u.get("player_key"), u.get("stat"))
         if not u.get("player") or not u.get("stat") or key in have_ud:
+            continue
+        if u.get("line") is None or _zero_line(u.get("line")):
             continue
         have_ud.add(key)
         extra_ud += 1
@@ -2047,6 +2089,7 @@ def build_sport(label, sheet_url, game_url, pp_url, ud_url, out_name):
     rows = enrich_props(rows, load_pp(pp_url), load_ud(ud_url), label)
     rows = link_combo_books(rows)
     rows = drop_mismatched_pp(rows)
+    rows = drop_zero_line_offers(rows)
     for row in rows:
         row["sport"] = label
         g = games.get(base.game_key(row.get("away_team"), row.get("home_team")))
