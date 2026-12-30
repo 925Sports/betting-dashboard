@@ -3059,7 +3059,8 @@ function renderSplitChart(focus, recs, mode) {
   const full = mode === "full";
   const oppSplit = vsOppSplit(recs, focus.stat, focus.line, focus.side, upcomingOpp(focus));
   const ln = focus.line == null ? null : Number(focus.line);
-  const all = recs.slice(-20);
+  const lhRange = state.logHist?.range || "l20";
+  const all = lhRange === "season" || lhRange === "both" ? recs : recs.slice(-20);
   const barsSrc = full ? all : all.slice(-5);
   const bars = barsSrc.slice().reverse().map((g) => {
     const v = logValue(g, focus.stat);
@@ -3102,7 +3103,7 @@ function renderSplitChart(focus, recs, mode) {
     const season = splits.all?.n ? splits.all : null;
     return `<h4 class="popup-h">Season, home, away</h4>
       <div class="hit-grid">
-        ${card(season ? `${currentSeason()} (${season.n})` : "Season", season)}
+        ${card(season ? `${logHistCardLabel()} (${season.n})` : "Season", season)}
         ${card("Home", splits.home)}
         ${card("Away", splits.away)}
         ${oppSplit ? card(oppSplit.label, oppSplit) : card("vs opponent", null, "No prior meeting in these logs")}
@@ -3139,7 +3140,7 @@ function renderSplitChart(focus, recs, mode) {
     <h4 class="popup-h" style="margin-top:14px">Season, home, away</h4>
     <button type="button" class="splits-toggle">Show splits</button>
     <div class="hit-grid">
-      ${card(season ? `${currentSeason()} (${season.n})` : "Season", season)}
+      ${card(season ? `${logHistCardLabel()} (${season.n})` : "Season", season)}
       ${card("Home", splits.home)}
       ${card("Away", splits.away)}
       ${oppSplit ? card(oppSplit.label, oppSplit) : card("vs opponent", null, "No prior meeting in these logs")}
@@ -7251,10 +7252,12 @@ function parseNbaLogCsv(text) {
     return Number.isFinite(n) ? n : null;
   };
   const map = new Map();
+  const hist = new Map();
   rows.slice(1).forEach((c) => {
     const name = c[idx.PLAYER];
     const date = c[idx["GAME DATE"]] || "";
-    if (!name || !nbaInSeason(date)) return;
+    if (!name || !nbaDateKey(date)) return;
+    const inSeason = nbaInSeason(date);
     const match = c[idx["MATCH UP"]] || "";
     const fgm = num(c[idx.FGM]);
     const fga = num(c[idx.FGA]);
@@ -7287,6 +7290,9 @@ function parseNbaLogCsv(text) {
       nba: true,
     };
     const key = normName(name);
+    if (!hist.has(key)) hist.set(key, []);
+    hist.get(key).push(rec);
+    if (!inSeason) return;
     if (!map.has(key)) map.set(key, []);
     map.get(key).push(rec);
   });
@@ -7295,6 +7301,12 @@ function parseNbaLogCsv(text) {
     rows.sort((a, b) => nbaDateKey(b.date) - nbaDateKey(a.date));
     out[key] = rows.slice(0, 20);
   });
+  const histOut = {};
+  hist.forEach((rows, key) => {
+    rows.sort((a, b) => nbaDateKey(b.date) - nbaDateKey(a.date));
+    histOut[key] = rows;
+  });
+  state.nbaLogHistory = histOut;
   return out;
 }
 
@@ -10097,6 +10109,13 @@ function logFamily(stat) {
 function contextLog(recs, focus) {
   recs = orderedLogs(recs);
   if (!recs.length) return `<div class="muted">No ${logSeason()} game log yet.</div>`;
+  const hd = sportOf(focus) === "NFL" ? logHistData(focus) : null;
+  const useHist = !!(hd && hd.games.length);
+  if (useHist) {
+    const keep = new Set(logHistRangeGames(hd).map((g) => g.raw));
+    recs = recs.filter((g) => keep.has(g));
+  }
+  const hOf = (g) => (useHist ? hd.games.find((x) => x.raw === g) : null);
   const pos = String(focus?.position || focus?.nfl_pos || intelPlayer(focus?.player)?.pos || "").toUpperCase();
   const fam = logFamily(focus?.stat);
   const passOn = fam === "pass" || pos === "QB";
@@ -10112,6 +10131,7 @@ function contextLog(recs, focus) {
   groups.push(`<th class="grp" colspan="2">Snaps</th>`);
   sub.push("<th>Snp</th><th>Snp%</th>");
   const row = (g) => {
+    const hg = hOf(g);
     const match = `${g.home === false ? "@" : "vs"} ${g.opp || ""}`;
     const avg = g.car ? (Number(g.rush_yds || 0) / g.car).toFixed(1) : "—";
     const prop = logValue(g, focus?.stat);
@@ -10119,15 +10139,16 @@ function contextLog(recs, focus) {
       `<td>${String(g.season || "").slice(2)} W${g.week}</td>`,
       `<td class="${propMark(prop, focus)}">${prop == null ? "—" : prop}</td>`,
       `<td>${g.ppr ?? g.fant ?? "—"}</td>`,
-      `<td class="match">${escapeHtml(match)}</td>`,
+      `<td class="match">${escapeHtml(match)}${hg ? logHistTeamBadge(hd, hg) : ""}</td>`,
     ];
     if (passOn) bits.push(`<td>${g.cmp ?? 0}</td><td>${g.att ?? 0}</td><td>${g.pass_yds ?? 0}</td><td>${g.pass_td ?? 0}</td><td>${g.int ?? 0}</td>`);
     if (recOn) bits.push(`<td>${g.rec ?? 0}</td><td>${g.tgt ?? 0}</td><td>${g.rec_yds ?? 0}</td><td>${g.rec_td ?? 0}</td><td>${teamTargetShare(g) != null ? `${teamTargetShare(g)}%` : "—"}</td><td>${catchPct(g) != null ? `${catchPct(g)}%` : "—"}</td><td>${g.route_pct != null ? `${Math.round(g.route_pct)}%` : "—"}</td>`);
     if (rushOn) bits.push(`<td>${g.car ?? 0}</td><td>${g.rush_yds ?? 0}</td><td>${avg}</td><td>${g.rush_td ?? 0}</td>`);
     bits.push(`<td>${g.off_snaps ?? "—"}</td><td>${g.off_pct != null ? `${Math.round(g.off_pct)}%` : "—"}</td>`);
-    return `<tr>${bits.join("")}</tr>`;
+    return `<tr${hg ? logHistRowAttrs(hd, hg) : ""}>${bits.join("")}</tr>`;
   };
   return `<div class="dfs-wrap">
+    ${useHist ? logHistTop(focus) : ""}
     <div class="popup-h">Recent games</div>
     ${search}
     <div class="log-scroll"><table class="popup-table popup-logs dfs-log">
@@ -10350,18 +10371,348 @@ function propMark(v, focus) {
   return Number(v) > ln ? "pct good" : "pct bad";
 }
 
+// ----- Game log history: vs-opponent section, range switch, matchup filters, team badges (NBA / NFL / CBB) -----
+// NBA: the full nba_game_log.csv (last season + this one) is kept in state.nbaLogHistory for the popup only.
+// state.nbaLogMap stays this season, capped at 20, so every other feature reads exactly what it did before.
+function logHistCardLabel() {
+  const r = state.logHist?.range || "l20";
+  if (r === "l10") return "Last 10";
+  if (r === "season") return "This season";
+  if (r === "both") return "Both seasons";
+  return String(currentSeason());
+}
+
+function logHistState() {
+  if (!state.logHist) state.logHist = { range: "l20", vsOpp: false, venue: "", minMin: "" };
+  return state.logHist;
+}
+
+function nbaSeasonStartYear(dateStr) {
+  const [m, , y] = String(dateStr || "").split("/").map(Number);
+  if (!y || !m) return 0;
+  return m >= 10 ? y : y - 1;
+}
+
+function nbaCurrentSeasonStart() {
+  return new Date(NBA_SEASON_START).getUTCFullYear();
+}
+
+function logHistDateLabel(s, withYear) {
+  const short = shortLogDate(s);
+  if (!withYear) return short;
+  const y = String(s || "").split("/")[2];
+  return y ? short + "/" + String(y).slice(2) : short;
+}
+
+function logHistLine(focus) {
+  const shown = displayLine(focus);
+  const n = shown != null && shown !== "" ? Number(shown) : Number(focus?.line);
+  return Number.isFinite(n) ? n : null;
+}
+
+// games: normalized [{ date, opp, oppKey, home, min, team, teamKey, value }]
+function logHistPack(games, focus) {
+  const ln = logHistLine(focus);
+  const under = String(focus?.side || "Over").toLowerCase() === "under";
+  const vals = games.map((g) => g.value).filter((v) => v != null && Number.isFinite(Number(v))).map(Number);
+  const avg = vals.length ? +(vals.reduce((a, b) => a + b, 0) / vals.length).toFixed(1) : null;
+  let hits = 0, pushes = 0;
+  if (ln != null) {
+    vals.forEach((v) => {
+      if (v === ln) pushes += 1;
+      else if (under ? v < ln : v > ln) hits += 1;
+    });
+  }
+  const hit = ln != null && vals.length ? Math.round((hits / vals.length) * 100) : null;
+  return { n: vals.length, avg, hits, pushes, hit, ln, under };
+}
+
+function logHistSport(focus) {
+  const s = sportOf(focus);
+  return s === "NBA" || s === "NFL" || s === "CBB" ? s : "";
+}
+
+function logHistData(focus) {
+  const sport = logHistSport(focus);
+  if (!sport) return null;
+  const name = focus.player;
+  const hasGame = !!(focus.home_team || focus.away_team || focus.game);
+  if (sport === "NBA") {
+    const hist = state.nbaLogHistory;
+    const key = normName(name);
+    let rows = hist ? (hist[key] || []) : null;
+    if (!rows) rows = nbaLogs(name);
+    const curStart = nbaCurrentSeasonStart();
+    if (!rows.length) return { sport, loading: !!state.nbaLogLoading && !hist, games: [], opp: "", oppLabel: "", curTeam: "", multiSeason: false, curStart, hasGame };
+    const rosterTeam = nbaRosterOf(name)?.team || "";
+    const newestThis = rows.find((g) => nbaSeasonStartYear(g.date) === curStart) || rows[0];
+    const curTeam = nbaStdTeamCode(rosterTeam || newestThis?.team || "");
+    const games = rows.map((g) => ({
+      raw: g,
+      date: g.date,
+      opp: nbaStdTeamCode(g.opp) || g.opp || "",
+      oppKey: nbaStdTeamCode(g.opp),
+      home: g.home !== false,
+      min: g.min,
+      team: nbaStdTeamCode(g.team) || g.team || "",
+      teamKey: nbaStdTeamCode(g.team),
+      seasonStart: nbaSeasonStartYear(g.date),
+      value: focus.stat ? nbaStatValue(g, focus.stat) : null,
+    }));
+    const oppRaw = upcomingOpp(focus);
+    const oppKey = oppRaw ? nbaStdTeamCode(oppRaw) : "";
+    const seasons = new Set(games.map((g) => g.seasonStart));
+    return { sport, loading: false, games, opp: oppKey, oppLabel: oppKey, curTeam, multiSeason: seasons.size > 1, curStart, hasGame };
+  }
+  if (sport === "NFL") {
+    const meta = intelPlayer(name);
+    const gsis = focus.gsis_id || meta?.gsis_id;
+    const rows = orderedLogs(intelLogs(gsis)).reverse(); // newest first
+    const curTeam = String(focus.nfl_team || meta?.team || rows[0]?.team || "").toUpperCase();
+    const games = rows.map((g) => ({
+      raw: g,
+      date: "",
+      opp: String(g.opp || "").toUpperCase(),
+      oppKey: String(g.opp || "").toUpperCase(),
+      home: g.home !== false,
+      min: null,
+      snaps: g.off_snaps,
+      team: String(g.team || "").toUpperCase(),
+      teamKey: String(g.team || "").toUpperCase(),
+      seasonStart: Number(g.season) || 0,
+      value: focus.stat ? logValue(g, focus.stat) : null,
+    }));
+    const opp = String(upcomingOpp(focus) || "").toUpperCase();
+    const seasons = new Set(games.map((g) => g.seasonStart).filter(Boolean));
+    return { sport, loading: false, games, opp, oppLabel: opp, curTeam, multiSeason: seasons.size > 1, hasGame };
+  }
+  // CBB
+  if (!state.cbbGameLogs) return { sport, loading: !state.cbbGameLogsFailed, games: [], opp: "", oppLabel: "", curTeam: "", multiSeason: false, hasGame };
+  const rows = cbbPlayerLogs(focus).slice().reverse(); // newest first; 0-minute games already dropped
+  const curTeam = String(rows[0]?.TEAM || "").toUpperCase();
+  const games = rows.map((g) => {
+    const parts = String(g["MATCH UP"] || "").split(/\s+/).filter(Boolean);
+    const opp = String(cbbOpponentOf(g) || "").toUpperCase();
+    const key = cbbStatKey(focus.stat);
+    return {
+      raw: g,
+      date: g["GAME DATE"] || "",
+      opp,
+      oppKey: opp,
+      home: !(parts[1] === "@" && parts[0] === g.TEAM),
+      min: projNum(g.MIN),
+      team: String(g.TEAM || "").toUpperCase(),
+      teamKey: String(g.TEAM || "").toUpperCase(),
+      seasonStart: 0,
+      value: key ? cbbStatValue(g, key) : null,
+    };
+  });
+  const game = state.cbbOddsTeams ? cbbGameOf(focus) : null;
+  let opp = "";
+  if (game && curTeam) {
+    if (game.homeAbbr === curTeam) opp = game.awayAbbr;
+    else if (game.awayAbbr === curTeam) opp = game.homeAbbr;
+  }
+  return { sport, loading: false, games, opp, oppLabel: opp, curTeam, multiSeason: false, hasGame };
+}
+
+function logHistIsCurrentSeason(d, g) {
+  if (d.sport !== "NBA") return true;
+  return g.seasonStart === d.curStart;
+}
+
+// Range options the data supports. Default "l20" keeps the old view.
+function logHistRanges(d) {
+  const out = [["l10", "L10"], ["l20", "L20"], ["season", "This Season"]];
+  if (d.multiSeason) out.push(["both", "Both Seasons"]);
+  return out;
+}
+
+function logHistRange(d) {
+  const r = logHistState().range || "l20";
+  if (r === "both" && !d.multiSeason) return "season";
+  return r;
+}
+
+// Games in the selected range, newest first.
+function logHistRangeGames(d) {
+  const r = logHistRange(d);
+  const season = d.games.filter((g) => logHistIsCurrentSeason(d, g));
+  if (r === "both") return d.games;
+  if (r === "season") return season;
+  if (r === "l10") return season.slice(0, 10);
+  // L20: NBA keeps the old 20-game cap. NFL / CBB logs were never capped, so L20 shows the same list as before.
+  return d.sport === "NBA" ? season.slice(0, 20) : season;
+}
+
+function logHistRangeName(d) {
+  const r = logHistRange(d);
+  return { l10: "Last 10", l20: "Last 20", season: "This season", both: "Both seasons" }[r] || "Last 20";
+}
+
+// Chart / hit-rate records for the popup, oldest first, in the shape each sport already uses.
+function logHistChartRecs(focus, fallback) {
+  const d = logHistData(focus);
+  if (!d || !d.games.length) return fallback;
+  if (d.sport === "CBB") return fallback; // CBB charts do not read the game log today; leave them as they are.
+  const list = logHistRangeGames(d).slice().reverse();
+  if (d.sport === "NBA") return list.map((g) => ({ ...g.raw, nba: true }));
+  return list.map((g) => g.raw);
+}
+
+function logHistTeamBadge(d, g) {
+  if (!g.teamKey || !d.curTeam || g.teamKey === d.curTeam) return "";
+  return ' <span class="log-team-badge" title="Played for ' + escapeHtml(g.team) + ' in this game">' + escapeHtml(g.team) + "</span>";
+}
+
+function logHistSummaryCards(p, focus, gamesLabel) {
+  const sideWord = p.under ? "under" : "over";
+  const stat = escapeHtml(focus?.stat || "stat");
+  const hitTxt = p.hit == null ? "—" : p.hit + "%";
+  const hitSub = p.ln == null ? "No line" : p.hits + " of " + p.n + " " + sideWord + " " + p.ln + (p.pushes ? " · " + p.pushes + " push" : "");
+  return '<div class="hit-grid log-hist-cards">'
+    + '<div class="hit-card"><span>Games</span><b>' + gamesLabel + "</b><em></em></div>"
+    + '<div class="hit-card"><span>Avg ' + stat + '</span><b>' + (p.avg == null ? "—" : p.avg) + "</b><em>" + (p.ln != null ? "line " + p.ln : "") + "</em></div>"
+    + '<div class="hit-card"><span>Hit rate</span><b class="' + (p.hit == null ? "" : pctClass(p.hit)) + '">' + hitTxt + "</b><em>" + escapeHtml(hitSub) + "</em></div>"
+    + "</div>";
+}
+
+function logHistVsOppSection(d, focus) {
+  if (!d.opp || !d.hasGame) return "";
+  const games = d.games.filter((g) => g.oppKey && g.oppKey === d.opp);
+  const p = logHistPack(games, focus);
+  const stat = focus?.stat || "";
+  const head = '<div class="popup-h log-vs-h">vs ' + escapeHtml(d.oppLabel) + " · tonight's opponent" + (d.multiSeason ? " · both seasons" : "") + "</div>";
+  if (!games.length) return '<div class="log-vs">' + head + '<div class="muted">No games vs ' + escapeHtml(d.oppLabel) + " in " + (d.multiSeason ? "either season" : "these logs") + ".</div></div>";
+  const rows = games.map((g) => {
+    const when = d.sport === "NFL" ? String(g.raw.season || "").slice(2) + " W" + g.raw.week : escapeHtml(logHistDateLabel(g.date, d.multiSeason));
+    const v = g.value;
+    const extra = d.sport === "NFL" ? (g.snaps ?? "—") : (g.min ?? "—");
+    return "<tr><td>" + when + '</td><td class="match">' + (g.home ? "vs" : "@") + " " + escapeHtml(g.opp) + logHistTeamBadge(d, g) + "</td><td>" + extra + '</td><td class="' + propMark(v, { line: p.ln }) + '">' + (v == null ? "—" : v) + "</td></tr>";
+  }).join("");
+  return '<div class="log-vs">' + head
+    + logHistSummaryCards(p, focus, String(games.length))
+    + '<div class="log-scroll"><table class="popup-table popup-logs log-vs-table">'
+    + "<thead><tr><th>" + (d.sport === "NFL" ? "Week" : "Date") + "</th><th>Opp</th><th>" + (d.sport === "NFL" ? "Snaps" : "Min") + "</th><th>" + escapeHtml(stat || "Prop") + "</th></tr></thead>"
+    + "<tbody>" + rows + "</tbody></table></div></div>";
+}
+
+function logHistControls(d, focus) {
+  const st = logHistState();
+  const cur = logHistRange(d);
+  const ranges = logHistRanges(d).map(([k, lab]) => '<button type="button" class="book-pick log-range-btn' + (k === cur ? " on" : "") + '" data-log-range="' + k + '">' + lab + "</button>").join("");
+  const oppBtn = d.opp && d.hasGame ? '<button type="button" class="book-pick log-filter-btn' + (st.vsOpp ? " on" : "") + '" data-log-vsopp="1">vs ' + escapeHtml(d.oppLabel) + "</button>" : "";
+  const venue = [["", "All"], ["home", "Home"], ["away", "Away"]].map(([k, lab]) => '<button type="button" class="book-pick log-filter-btn' + ((st.venue || "") === k ? " on" : "") + '" data-log-venue="' + k + '">' + lab + "</button>").join("");
+  const mins = d.sport === "NFL" ? "" : '<label class="log-min-lab">Min ≥ <input type="number" class="log-min" min="0" max="60" step="1" inputmode="numeric" value="' + escapeHtml(st.minMin ?? "") + '" placeholder="0" /></label>';
+  const ranged = logHistRangeGames(d);
+  const p = logHistPack(ranged, focus);
+  const sideWord = p.under ? "under" : "over";
+  const sum = p.n ? '<span class="log-range-sum">' + escapeHtml(logHistRangeName(d)) + ": " + ranged.length + " game" + (ranged.length === 1 ? "" : "s")
+    + (p.avg != null ? " · avg " + p.avg + " " + escapeHtml(focus?.stat || "") : "")
+    + (p.hit != null ? " · " + p.hit + "% " + sideWord + " " + p.ln + " (" + p.hits + "/" + p.n + ")" : "") + "</span>" : "";
+  return '<div class="log-tools">'
+    + '<div class="log-tool-row"><span class="log-tool-lab">Range</span>' + ranges + "</div>"
+    + '<div class="log-tool-row"><span class="log-tool-lab">Filter</span>' + oppBtn + venue + mins + "</div>"
+    + (sum ? '<div class="log-tool-row">' + sum + "</div>" : "")
+    + "</div>";
+}
+
+function logHistTop(focus) {
+  const d = logHistData(focus);
+  if (!d) return "";
+  if (d.loading) return '<div class="muted">Loading game log history…</div>';
+  if (!d.games.length) return "";
+  return '<div class="log-hist">' + logHistVsOppSection(d, focus) + logHistControls(d, focus) + "</div>";
+}
+
+// Row attributes used by the matchup filters.
+function logHistRowAttrs(d, g) {
+  if (!d || !g) return "";
+  return ' data-lh-opp="' + (g.oppKey && d.opp && g.oppKey === d.opp ? "1" : "0") + '" data-lh-home="' + (g.home ? "1" : "0") + '" data-lh-min="' + (g.min ?? "") + '"';
+}
+
+function applyLogHistFilters() {
+  const card = $("popupCard");
+  if (!card) return;
+  const st = logHistState();
+  const q = (card.querySelector(".log-q")?.value || "").trim().toLowerCase();
+  const minCut = st.minMin === "" || st.minMin == null ? null : Number(st.minMin);
+  card.querySelectorAll('.pop-pane[data-pop-pane="log"] .popup-logs tbody tr').forEach((tr) => {
+    let show = !q || tr.textContent.toLowerCase().includes(q);
+    if (tr.hasAttribute("data-lh-opp")) {
+      if (st.vsOpp && tr.dataset.lhOpp !== "1") show = false;
+      if (st.venue === "home" && tr.dataset.lhHome !== "1") show = false;
+      if (st.venue === "away" && tr.dataset.lhHome !== "0") show = false;
+      if (minCut != null && Number.isFinite(minCut)) {
+        const m = Number(tr.dataset.lhMin);
+        if (!tr.dataset.lhMin || !Number.isFinite(m) || m < minCut) show = false;
+      }
+    }
+    tr.style.display = show ? "" : "none";
+  });
+}
+
+function rerenderPopupKeepTab() {
+  const parts = (state.popupKey || "").split("|");
+  const tab = state.popupTab || "bet";
+  const card = $("popupCard");
+  const top = card ? card.scrollTop : 0;
+  if (parts[0]) openPlayerPopup(parts[0], parts[1], parts[2], parts[3], parts[4], parts[5], { preserveTab: true });
+  state.popupTab = tab;
+  $("popupCard")?.querySelectorAll("[data-pop-tab]").forEach((b) => b.classList.toggle("on", b.dataset.popTab === tab));
+  $("popupCard")?.querySelectorAll("[data-pop-pane]").forEach((p) => { p.hidden = p.dataset.popPane !== tab; });
+  if ($("popupCard")) $("popupCard").scrollTop = top;
+}
+
+function logHistClick(e) {
+  const rb = e.target.closest("[data-log-range]");
+  if (rb) {
+    logHistState().range = rb.dataset.logRange;
+    rerenderPopupKeepTab();
+    return true;
+  }
+  const ob = e.target.closest("[data-log-vsopp]");
+  if (ob) {
+    const st = logHistState();
+    st.vsOpp = !st.vsOpp;
+    ob.classList.toggle("on", st.vsOpp);
+    applyLogHistFilters();
+    return true;
+  }
+  const vb = e.target.closest("[data-log-venue]");
+  if (vb) {
+    logHistState().venue = vb.dataset.logVenue || "";
+    $("popupCard")?.querySelectorAll("[data-log-venue]").forEach((b) => b.classList.toggle("on", (b.dataset.logVenue || "") === logHistState().venue));
+    applyLogHistFilters();
+    return true;
+  }
+  return false;
+}
+
+document.addEventListener("input", (e) => {
+  if (!e.target?.classList?.contains("log-min")) return;
+  logHistState().minMin = e.target.value;
+  applyLogHistFilters();
+});
+// ----- end game log history -----
+
 function nbaLogBlock(name, focus) {
-  const recs = orderedLogs(nbaLogs(name)).reverse();
+  const hf = focus && focus.player ? focus : { ...(focus || {}), player: name, sport: "NBA" };
+  const hd = logHistData(hf);
+  const useHist = !!(hd && hd.games.length);
+  const hGames = useHist ? logHistRangeGames(hd) : [];
+  const recs = useHist ? hGames.map((g) => g.raw) : orderedLogs(nbaLogs(name)).reverse();
   if (!recs.length) {
     if (state.nbaLogLoading) return `<div class="muted">Loading the 2026-27 game log…</div>`;
     return `<div class="muted">No 2026-27 games in the log yet.</div>`;
   }
   const stat = focus?.stat || "";
-  const row = (g) => {
+  const showYear = useHist && logHistRange(hd) === "both";
+  const row = (g, hg) => {
     const prop = stat ? nbaStatValue(g, stat) : null;
-    return `<tr>
-    <td>${escapeHtml(shortLogDate(g.date))}</td>
-    <td class="match">${g.home === false ? "@" : "vs"} ${escapeHtml(g.opp || "")}</td>
+    return `<tr${hg ? logHistRowAttrs(hd, hg) : ""}>
+    <td>${escapeHtml(logHistDateLabel(g.date, showYear))}</td>
+    <td class="match">${g.home === false ? "@" : "vs"} ${escapeHtml(hg ? hg.opp : (g.opp || ""))}${hg ? logHistTeamBadge(hd, hg) : ""}</td>
     <td>${escapeHtml(g.minRaw || (g.min ?? "—"))}</td>
     <td class="${propMark(prop, focus)}">${prop == null ? "—" : prop}</td>
     <td>${g.pts ?? "—"}</td>
@@ -10383,17 +10734,59 @@ function nbaLogBlock(name, focus) {
   </tr>`;
   };
   const search = `<input type="search" class="log-q" placeholder="Search opponent or date…" style="margin:0 0 8px;width:220px;max-width:100%;padding:6px 10px;background:var(--panel);border:1px solid var(--line);border-radius:8px;color:var(--text);" />`;
+  const bothR = useHist && logHistRange(hd) === "both";
   return `<div class="dfs-wrap">
-    <div class="popup-h">2026-27 game log</div>
-    <div class="corr-why">${recs.length} game${recs.length === 1 ? "" : "s"} this season, newest on top. Click any column header to sort. Prop is ${escapeHtml(stat || "this bet")} and matches the chart.</div>
+    ${useHist ? logHistTop(hf) : ""}
+    <div class="popup-h">${bothR ? "Game log · both seasons" : "2026-27 game log"}</div>
+    <div class="corr-why">${recs.length} game${recs.length === 1 ? "" : "s"} ${bothR ? "across both seasons" : "this season"}, newest on top. Click any column header to sort. Prop is ${escapeHtml(stat || "this bet")} and matches the chart.</div>
     ${search}
     <div class="log-scroll"><table class="popup-table popup-logs dfs-log">
       <thead><tr>
         <th data-sort="date">Date</th><th data-sort="opp">Opp</th><th data-sort="min">Min</th><th data-sort="prop">Prop</th><th data-sort="pts">Pts</th><th data-sort="oreb">OREB</th><th data-sort="dreb">DREB</th><th data-sort="reb">Reb</th><th data-sort="ast">Ast</th><th data-sort="pf">PF</th><th data-sort="fgm">FGM</th><th data-sort="fga">FGA</th><th>2P</th><th data-sort="fg3">3PM</th><th data-sort="fg3a">3PA</th><th data-sort="ftm">FTM</th><th data-sort="fta">FTA</th><th data-sort="stl">Stl</th><th data-sort="blk">Blk</th><th data-sort="to">TO</th>
       </tr></thead>
-      <tbody>${recs.map(row).join("")}</tbody>
+      <tbody>${useHist ? hGames.map((hg) => row(hg.raw, hg)).join("") : recs.map((g) => row(g)).join("")}</tbody>
     </table></div>
   </div>`;
+}
+
+// CBB game log tab. Before this the CBB popup fell through to the NFL log and showed "No game log yet."
+function cbbLogBlock(focus) {
+  const d = logHistData(focus);
+  if (!d || d.loading) return '<div class="muted">Loading the CBB game log…</div>';
+  if (!d.games.length) return '<div class="muted">No CBB game log for this player yet.</div>';
+  const games = logHistRangeGames(d);
+  const stat = focus?.stat || "";
+  const key = cbbStatKey(stat);
+  const ln = logHistLine(focus);
+  const rows = games.map((hg) => {
+    const g = hg.raw;
+    const v = hg.value;
+    return '<tr' + logHistRowAttrs(d, hg) + ">"
+      + "<td>" + escapeHtml(shortLogDate(hg.date)) + "</td>"
+      + '<td class="match">' + (hg.home ? "vs" : "@") + " " + escapeHtml(hg.opp) + logHistTeamBadge(d, hg) + "</td>"
+      + "<td>" + escapeHtml(String(g["W/L"] || "")) + "</td>"
+      + "<td>" + (hg.min ?? "—") + "</td>"
+      + '<td class="' + propMark(v, { line: ln }) + '">' + (key ? (v == null ? "—" : v) : "—") + "</td>"
+      + "<td>" + (g.PTS ?? "—") + "</td>"
+      + "<td>" + (g.REB ?? "—") + "</td>"
+      + "<td>" + (g.AST ?? "—") + "</td>"
+      + "<td>" + (g["3sPM"] ?? "—") + "</td>"
+      + "<td>" + (g.STL ?? "—") + "</td>"
+      + "<td>" + (g.BLK ?? "—") + "</td>"
+      + "<td>" + (g.TOV ?? "—") + "</td>"
+      + "<td>" + (g.PF ?? "—") + "</td>"
+      + "<td>" + (g.FP ?? "—") + "</td>"
+      + "</tr>";
+  }).join("");
+  const search = '<input type="search" class="log-q" placeholder="Search opponent or date…" style="margin:0 0 8px;width:220px;max-width:100%;padding:6px 10px;background:var(--panel);border:1px solid var(--line);border-radius:8px;color:var(--text);" />';
+  return '<div class="dfs-wrap">'
+    + logHistTop(focus)
+    + '<div class="popup-h">CBB game log</div>'
+    + '<div class="corr-why">' + games.length + " game" + (games.length === 1 ? "" : "s") + " this season, newest on top. Click any column header to sort. Prop is " + escapeHtml(stat || "this bet") + ".</div>"
+    + search
+    + '<div class="log-scroll"><table class="popup-table popup-logs dfs-log">'
+    + '<thead><tr><th data-sort="date">Date</th><th data-sort="opp">Opp</th><th>W/L</th><th data-sort="min">Min</th><th data-sort="prop">Prop</th><th data-sort="pts">Pts</th><th data-sort="reb">Reb</th><th data-sort="ast">Ast</th><th>3PM</th><th>Stl</th><th>Blk</th><th>TO</th><th>PF</th><th>FP</th></tr></thead>'
+    + "<tbody>" + rows + "</tbody></table></div></div>";
 }
 
 function nbaUsageBlock(name) {
@@ -10651,7 +11044,11 @@ function openPlayerPopup(player, eventId, market, side, line, book, opts) {
   const pos = focus.position || focus.nfl_pos || meta?.pos || rosterNow?.pos || "";
   const gsis = focus.gsis_id || meta?.gsis_id;
   const recs = intelLogs(gsis);
-  const chartRecs = sportOf(focus) === "NBA" ? nbaChartRecs(player) : recs;
+  if (state.logHistPlayer !== player) {
+    state.logHistPlayer = player;
+    if (state.logHist) { state.logHist.vsOpp = false; state.logHist.venue = ""; state.logHist.minMin = ""; }
+  }
+  const chartRecs = logHistChartRecs(focus, sportOf(focus) === "NBA" ? nbaChartRecs(player) : recs);
   const relatedNews = sportOf(focus) === "NBA"
     ? nbaNewsFor(focus)
     : (state.intel?.news || []).filter((n) => (n.players || []).includes(gsis) || (n.headline || "").toLowerCase().includes(String(player).toLowerCase()));
@@ -10670,7 +11067,9 @@ function openPlayerPopup(player, eventId, market, side, line, book, opts) {
   const kProps = kalshiPropsForPlayer(player);
   const logBlock = sportOf(focus) === "NBA"
     ? nbaLogBlock(player, focus)
-    : (recs.length ? contextLog(recs, focus) : `<div class="muted">No game log yet.</div>`);
+    : sportOf(focus) === "CBB"
+      ? cbbLogBlock(focus)
+      : (recs.length ? contextLog(recs, focus) : `<div class="muted">No game log yet.</div>`);
   const newsBlock = relatedNews.length ? `<h4 class="popup-h">News</h4>
     ${relatedNews.slice(0, 6).map((n) => `<div class="popup-stat" style="margin-bottom:8px"><b>${escapeHtml(n.source || "")} · ${escapeHtml(n.published || "")}</b>
       <a href="${escapeHtml(n.url || "#")}" target="_blank" rel="noopener">${escapeHtml(n.headline || "")}</a></div>`).join("")}` : "";
@@ -10888,14 +11287,9 @@ function openPlayerPopup(player, eventId, market, side, line, book, opts) {
     requestAnimationFrame(fitAlsoRow);
     const logQ = $("popupCard")?.querySelector(".log-q");
     if (logQ) {
-      logQ.oninput = () => {
-        const q = logQ.value.trim().toLowerCase();
-        $("popupCard")?.querySelectorAll(".popup-logs tbody tr").forEach((tr) => {
-          const txt = tr.textContent.toLowerCase();
-          tr.style.display = !q || txt.includes(q) ? "" : "none";
-        });
-      };
+      logQ.oninput = () => applyLogHistFilters();
     }
+    applyLogHistFilters();
     $("popupCard")?.querySelectorAll("[data-sort]").forEach((th) => {
       th.style.cursor = "pointer";
       th.onclick = () => {
@@ -11060,6 +11454,7 @@ $("popup")?.addEventListener("click", (e) => {
     fitAlsoRow();
     return;
   }
+  if (e.target.closest("[data-log-range], [data-log-vsopp], [data-log-venue]") && logHistClick(e)) return;
   const more = e.target.closest("[data-chart-more]");
   if (more) {
     state.popupChartAll = more.dataset.chartMore !== "less";
