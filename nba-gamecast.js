@@ -710,12 +710,23 @@
         maxBenchSec: new Map(),
         lineups: new Map(), // key -> { ids, durSec, ptsFor, ptsAgainst, pm, stints }
         fouls: new Map(), // pid -> { q1, h1, q3, total }
+        timeline: new Map(), // pid -> { stints: [], fouls: [] }
+        enteredFor: new Map(),
       };
     };
 
     const teams = new Map();
     teams.set(awayInfo.id, initTeam(awayInfo));
     teams.set(homeInfo.id, initTeam(homeInfo));
+
+    const timelineFor = (tState, pid) => {
+      let tl = tState.timeline.get(pid);
+      if (!tl) {
+        tl = { stints: [], fouls: [] };
+        tState.timeline.set(pid, tl);
+      }
+      return tl;
+    };
 
     const scoreFor = (tid, awayScore, homeScore) =>
       tid === awayInfo.id ? awayScore : homeScore;
@@ -733,6 +744,21 @@
         const ids = [...tState.onCourt].sort();
         for (const pid of ids) {
           tState.runningSec.set(pid, (tState.runningSec.get(pid) || 0) + dt);
+          const list = timelineFor(tState, pid).stints;
+          const last = list[list.length - 1];
+          if (last && last.active) {
+            last.end += dt;
+            last.pm += dFor - dAg;
+          } else if (dt > 0) {
+            list.push({
+              start: tState.stintStartSec,
+              end: tState.stintStartSec + dt,
+              pm: dFor - dAg,
+              active: true,
+              enteredFor: tState.enteredFor.get(pid) || "",
+              exitedFor: "",
+            });
+          }
         }
         if (ids.length > 0) {
           const key = ids.join(",");
@@ -793,6 +819,7 @@
           if (period <= 2) f.h1 += 1;
           if (period <= 3) f.q3 += 1;
           tState.fouls.set(pid, f);
+          timelineFor(tState, pid).fouls.push({ period, clock, elapsed, text: text || typeText });
         }
       }
 
@@ -808,6 +835,13 @@
           closeStint(tState, elapsed, awayScore, homeScore);
           if (outId) {
             tState.onCourt.delete(outId);
+            const outList = timelineFor(tState, outId).stints;
+            const outLast = outList[outList.length - 1];
+            if (outLast && outLast.active) {
+              outLast.active = false;
+              const repl = playerById.get(inId);
+              outLast.exitedFor = repl ? repl.name : "substitution";
+            }
             tState.lastSubOutSec.set(outId, elapsed);
           }
           if (inId) {
@@ -819,6 +853,8 @@
             }
             tState.onCourt.add(inId);
             tState.lastSubInSec.set(inId, elapsed);
+            const replaced = playerById.get(outId);
+            tState.enteredFor.set(inId, replaced ? replaced.name : "");
           }
           const inP = playerById.get(inId);
           const outP = playerById.get(outId);
@@ -831,6 +867,8 @@
             teamAbbr: tState.abbr,
             inName: inP ? inP.name : text.split(" enters ")[0] || "Player",
             outName: outP ? outP.name : (text.split(" for ")[1] || ""),
+            inId,
+            outId,
             awayScore,
             homeScore,
           });
@@ -1114,11 +1152,11 @@
     }).join("")}${playerProps.length > 4 ? `<span class="gc-status-pill">+${playerProps.length - 4} more</span>` : ""}</div>`;
   }
 
-  function renderBoxTeamCard(teamInfo, boxBlock, propsMap, summary) {
+  function renderBoxTeamCard(teamInfo, boxBlock, propsMap, summary, embedded) {
     const gcData = summary.gamecast;
     const tState = gcData && gcData.teams.get(teamInfo.id);
     const onCourtSet = tState ? tState.onCourt : new Set();
-    const q = gc.search.trim().toLowerCase();
+    const q = embedded ? "" : gc.search.trim().toLowerCase();
 
     let players = boxBlock ? boxBlock.players.slice() : [];
     // Sort: active/played first (starters then by MIN desc), DNPs last
@@ -1131,7 +1169,7 @@
     if (q) {
       players = players.filter((p) => p.name.toLowerCase().includes(q));
     }
-    if (gc.propsOnly) {
+    if (!embedded && gc.propsOnly) {
       players = players.filter((p) => lookupPlayerProps(propsMap, p.name).length > 0);
     }
 
@@ -1139,7 +1177,7 @@
       const pProps = lookupPlayerProps(propsMap, p.name);
       const isOnCourt = summary.state === "in" && (onCourtSet.has(p.id) || p.active);
       const flags = (gcData && gcData.flagsByPlayer.get(p.id)) || [];
-      const canOpenPopup = pProps.length > 0 && typeof openPlayerPopup === "function";
+      const canOpenPopup = !embedded && pProps.length > 0 && typeof openPlayerPopup === "function";
       const nameHtml = canOpenPopup
         ? `<button type="button" class="gc-player-btn" data-gc-popup="${esc(pProps[0].player)}">${esc(p.name)}</button>`
         : `<span style="font-weight:750">${esc(p.name)}</span>`;
@@ -1153,7 +1191,7 @@
       }
       const s = p.stats;
       const pm = fmtPM(s.pm);
-      return `<tr class="${isOnCourt ? "is-oncourt" : ""}">
+      return `<tr class="${isOnCourt ? "is-oncourt" : ""}${embedded && embedded.focusId === p.id ? " pb-focus" : ""}">
         <td>
           <div class="gc-player-cell">
             ${isOnCourt ? `<span class="gc-oncourt-dot" title="On court now"></span>` : ""}
@@ -1345,31 +1383,46 @@
     </div>`;
   }
 
-  function renderSubFeedPanel(summary, gcData) {
-    const filtered = gc.subTeamFilter === "all"
-      ? gcData.subFeed
-      : gcData.subFeed.filter((s) => s.teamSide === gc.subTeamFilter);
+  function periodLabel(p) {
+    return p <= 4 ? `Q${p}` : (p === 5 ? "OT" : `OT${p - 4}`);
+  }
+
+  function renderSubFeedPanel(summary, gcData, embedded) {
+    const onlyPlayer = !!(embedded && embedded.player && !embedded.allSubs);
+    const filtered = embedded
+      ? (onlyPlayer
+        ? gcData.subFeed.filter((s) => s.inId === embedded.player.id || s.outId === embedded.player.id).slice().reverse()
+        : gcData.subFeed)
+      : (gc.subTeamFilter === "all"
+        ? gcData.subFeed
+        : gcData.subFeed.filter((s) => s.teamSide === gc.subTeamFilter));
+    const embeddedControls = embedded
+      ? (embedded.player
+        ? `<div style="display:flex;gap:4px;flex-wrap:wrap"><button type="button" class="gc-btn sm ${onlyPlayer ? "on" : ""}" data-pb-subs="player">Only ${esc(embedded.player.name)}</button><button type="button" class="gc-btn sm ${!onlyPlayer ? "on" : ""}" data-pb-subs="all">All</button></div>`
+        : "")
+      : null;
     return `<div class="gc-panel">
       <div class="gc-sec-title">
         <span>Substitution Feed (${filtered.length})</span>
-        <div style="display:flex;gap:4px">
+        ${embedded ? embeddedControls : `        <div style="display:flex;gap:4px">
           <button type="button" class="gc-btn sm ${gc.subTeamFilter === "all" ? "on" : ""}" data-gc-subteam="all">All</button>
           <button type="button" class="gc-btn sm ${gc.subTeamFilter === "away" ? "on" : ""}" data-gc-subteam="away">${esc(summary.away.abbr)}</button>
           <button type="button" class="gc-btn sm ${gc.subTeamFilter === "home" ? "on" : ""}" data-gc-subteam="home">${esc(summary.home.abbr)}</button>
         </div>
+`}
       </div>
       <div class="gc-sub-feed">
         ${filtered.length ? filtered.map((s) => `<div class="gc-sub-row">
-          <span class="gc-sub-time">Q${s.period} ${esc(s.clock)}</span>
+          <span class="gc-sub-time">${embedded ? periodLabel(s.period) : "Q" + s.period} ${esc(s.clock)}</span>
           <span class="gc-sub-team">${esc(s.teamAbbr)}</span>
           <div><span class="gc-sub-in">▲ ${esc(s.inName)}</span> <span class="gc-sub-out">▼ ${esc(s.outName)}</span></div>
           <span class="gc-sub-score">${s.awayScore}-${s.homeScore}</span>
-        </div>`).join("") : `<div class="gc-sub">No substitutions logged yet.</div>`}
+        </div>`).join("") : `<div class="gc-sub">${embedded ? 'No substitutions recorded.' : 'No substitutions logged yet.'}</div>`}
       </div>
     </div>`;
   }
 
-  function renderRunningMinutesPanel(summary, gcData) {
+  function renderRunningMinutesPanel(summary, gcData, firstTeamId) {
     const renderTeam = (teamInfo) => {
       const tState = gcData.teams.get(teamInfo.id);
       const box = summary.boxByTeam.get(teamInfo.id);
@@ -1436,12 +1489,16 @@
       </div>`;
     };
 
+    if (firstTeamId && firstTeamId === summary.home.id) {
+      return renderTeam(summary.home) + renderTeam(summary.away);
+    }
     return renderTeam(summary.away) + renderTeam(summary.home);
   }
 
-  function renderGamecastTab(summary) {
+  function renderGamecastTab(summary, embedded) {
     const gcData = summary.gamecast;
     if (!gcData || !gcData.hasPlays) {
+      if (embedded) return '<div class="gc-empty">Play-by-play and substitution data is unavailable for this game.</div>';
       return `<div class="gc-empty">Play-by-play and substitution tracking will appear once the game tips off (${esc(fmtTimeCT(summary.date) || summary.statusDetail)}).</div>`;
     }
 
@@ -1460,9 +1517,9 @@
       </div>
       <div class="gc-two-col">
         ${renderLineupsPanel(summary, gcData)}
-        ${renderSubFeedPanel(summary, gcData)}
+        ${embedded && embedded.hideSubs ? "" : renderSubFeedPanel(summary, gcData, embedded)}
       </div>
-      ${renderRunningMinutesPanel(summary, gcData)}
+      ${renderRunningMinutesPanel(summary, gcData, embedded && embedded.teamId)}
     `;
   }
 
@@ -1686,6 +1743,450 @@
       renderUI();
     }
   });
+
+  // ---------- Completed-game research inside the player popup ----------
+  const pbSchedCache = new Map();
+  const pbSummaryCache = new Map();
+  let pbView = null;
+
+  async function pbFetchJson(url) {
+    const ctl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctl ? setTimeout(() => ctl.abort(), 15000) : null;
+    try {
+      const res = await fetch(url, ctl ? { signal: ctl.signal } : undefined);
+      if (!res.ok) throw new Error("ESPN HTTP " + res.status);
+      return await res.json();
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  function pbCached(map, key, loader, isFinal, limit) {
+    const hit = map.get(key);
+    if (hit && (hit.pending || hit.final || Date.now() - hit.at < 30000)) return hit.promise;
+    const entry = { pending: true, final: false, at: Date.now(), promise: null };
+    entry.promise = (async () => {
+      try {
+        const value = await loader();
+        entry.pending = false;
+        entry.at = Date.now();
+        entry.final = isFinal(value);
+        return value;
+      } catch (err) {
+        if (map.get(key) === entry) map.delete(key);
+        throw err;
+      }
+    })();
+    map.delete(key);
+    map.set(key, entry);
+    while (map.size > limit) map.delete(map.keys().next().value);
+    return entry.promise;
+  }
+
+  // Game-log dates are US calendar dates, not UTC instants. Keep their day unchanged.
+  function pbGameDate(raw) {
+    const s = String(raw || "").trim();
+    let y, m, d;
+    let hit = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (hit) {
+      m = Number(hit[1]); d = Number(hit[2]); y = Number(hit[3]);
+    } else if ((hit = s.match(/^(\d{4})-(\d{2})-(\d{2})$/))) {
+      y = Number(hit[1]); m = Number(hit[2]); d = Number(hit[3]);
+    } else if (/^\d{4}-\d{2}-\d{2}T/.test(s)) {
+      const dt = new Date(s);
+      if (Number.isNaN(dt.getTime())) return "";
+      const parts = new Intl.DateTimeFormat("en-US", {
+        timeZone: "America/Chicago", year: "numeric", month: "numeric", day: "numeric",
+      }).formatToParts(dt);
+      const get = (type) => Number(parts.find((p) => p.type === type).value);
+      y = get("year"); m = get("month"); d = get("day");
+    } else {
+      return "";
+    }
+    const check = new Date(Date.UTC(y, m - 1, d));
+    if (check.getUTCFullYear() !== y || check.getUTCMonth() !== m - 1 || check.getUTCDate() !== d) return "";
+    return y + "-" + String(m).padStart(2, "0") + "-" + String(d).padStart(2, "0");
+  }
+
+  function pbSchedule(ymd) {
+    return pbCached(pbSchedCache, ymd, async () => {
+      const json = await pbFetchJson(ESPN_BASE + "/scoreboard?dates=" + ymd.replace(/-/g, ""));
+      return parseEspnScoreboard(json);
+    }, (games) => games.length > 0 && games.every((g) => g.state === "post"), 100);
+  }
+
+  function pbSummary(id) {
+    return pbCached(pbSummaryCache, id, async () => {
+      const json = await pbFetchJson(ESPN_BASE + "/summary?event=" + encodeURIComponent(id));
+      const summary = parseEspnSummary(json, id);
+      if (![...summary.boxByTeam.values()].some((b) => b.players.length)) {
+        throw new Error("ESPN has no box score for this game yet.");
+      }
+      return summary;
+    }, (s) => s.state === "post" && s.gamecast && s.gamecast.hasPlays, 30);
+  }
+
+  async function pbLoad(view) {
+    const g = view.game;
+    const ymd = pbGameDate(g.date);
+    if (!ymd) throw new Error("This game log row does not have a usable date.");
+    const parts = String(g.match || "").trim().split(/\s+/).filter(Boolean);
+    const team = canonicalTeam(parts.length === 3 ? parts[0] : g.team);
+    const opp = canonicalTeam(parts.length === 3 ? parts[2] : g.opp);
+    if (!team || !opp) throw new Error("This game log row does not identify both teams.");
+    view.ymd = ymd;
+
+    const find = (games) => {
+      const matches = games.filter((x) =>
+        (x.home.code === team && x.away.code === opp) ||
+        (x.home.code === opp && x.away.code === team));
+      const rank = (x) => {
+        if (/postpon|cancel/i.test(x.statusDetail)) return 3;
+        return x.state === "post" ? 0 : x.state === "in" ? 1 : 2;
+      };
+      return matches.slice().sort((a, b) => rank(a) - rank(b))[0] || null;
+    };
+
+    let event = find(await pbSchedule(ymd));
+    // Only if the recorded date has no match, allow for a one-day difference in time zones.
+    if (!event) {
+      for (const delta of [-1, 1]) {
+        event = find(await pbSchedule(shiftDate(ymd, delta)));
+        if (event) break;
+      }
+    }
+    if (!event) throw new Error("No ESPN game was found for " + team + " vs " + opp + " on " + fmtDateLabel(ymd) + ".");
+    view.eventId = event.id;
+    if (event.state === "pre") throw new Error("This game has not started, or ESPN marked it " + (event.statusDetail || "as not started") + ".");
+    const summary = await pbSummary(event.id);
+    const codes = [summary.home.code, summary.away.code];
+    if (!codes.includes(team) || !codes.includes(opp)) throw new Error("The ESPN box score does not match the teams in this game log.");
+    const teamInfo = summary.home.code === team ? summary.home : summary.away;
+    const oppInfo = summary.home.code === team ? summary.away : summary.home;
+
+    const compact = (n) => normPlayer(n).replace(/\s+/g, "");
+    const loose = (n) => normPlayerLoose(n).replace(/\s+/g, "");
+    let player = null;
+    const own = summary.boxByTeam.get(teamInfo.id);
+    const other = summary.boxByTeam.get(oppInfo.id);
+    for (const group of [own ? own.players : [], other ? other.players : []]) {
+      for (const fn of [normPlayer, compact, loose]) {
+        const hits = group.filter((p) => fn(p.name) && fn(p.name) === fn(g.player));
+        if (hits.length === 1) { player = hits[0]; break; }
+      }
+      if (player) break;
+    }
+    return { summary, teamInfo, oppInfo, player };
+  }
+
+  function pbClock(sec, period) {
+    const rem = Math.max(0, periodStartSec(period) + periodLen(period) - sec);
+    if (rem > 0 && rem < 60 && Math.abs(rem - Math.round(rem)) > 0.001) return rem.toFixed(1);
+    return fmtMinSec(rem);
+  }
+
+  function pbRenderTimeline(data) {
+    const { summary, teamInfo, player } = data;
+    const gcData = summary.gamecast;
+    if (!gcData.hasPlays) return '<div class="gc-empty">Play-by-play data is unavailable for this game, so the stint timeline cannot be shown.</div>';
+    if (!player) return "";
+    if (player.dnp || !player.stats) return '<div class="gc-note">' + esc(player.name) + " did not play: " + esc(player.reason || "DNP") + "</div>";
+    const tState = gcData.teams.get(player.teamId) || gcData.teams.get(teamInfo.id);
+    const tl = (tState && tState.timeline.get(player.id)) || { stints: [], fouls: [] };
+    if (!tl.stints.length) return '<div class="gc-note">No stint data is available for this player.</div>';
+
+    const periodOf = (sec) => {
+      let p = 1;
+      while (p < gcData.maxPeriod && sec >= periodStartSec(p + 1)) p += 1;
+      return p;
+    };
+    const rows = [];
+    for (let p = 1; p <= gcData.maxPeriod; p += 1) {
+      const qs = periodStartSec(p);
+      const len = periodLen(p);
+      const qe = qs + len;
+      const segs = tl.stints
+        .map((st) => ({ st, a: Math.max(qs, st.start), b: Math.min(qe, st.end) }))
+        .filter((x) => x.b > x.a);
+      const fouls = tl.fouls.filter((f) => f.period === p);
+      const total = segs.reduce((n, x) => n + x.b - x.a, 0);
+      const bars = segs.map((x) => {
+        const label = periodLabel(p) + " " + pbClock(x.a, p) + " → " + pbClock(x.b, p);
+        return `<span class="pb-bar-on" style="left:${((x.a - qs) / len * 100).toFixed(2)}%;width:${((x.b - x.a) / len * 100).toFixed(2)}%" title="${esc(label)}"></span>`;
+      }).join("");
+      const foulMarks = fouls.map((f) => {
+        const left = Math.max(0, Math.min(100, (f.elapsed - qs) / len * 100));
+        return `<span class="pb-foul-mark" style="left:${left.toFixed(2)}%" title="${esc(periodLabel(p) + " " + f.clock + " · " + f.text)}"></span>`;
+      }).join("");
+      const details = segs.map((x) => {
+        let enter, leave;
+        if (x.st.start < qs) enter = "Stayed on court";
+        else if (x.st.start === 0 && player.starter) enter = "Started";
+        else enter = x.st.enteredFor ? "In for " + x.st.enteredFor : "Checked in";
+        if (x.st.end > qe) leave = "Stayed on court";
+        else if (x.st.exitedFor) leave = x.st.exitedFor === "substitution" ? "Checked out" : "Out for " + x.st.exitedFor;
+        else if (x.st.end >= gcData.elapsedSec && summary.state === "post") leave = "Finished game";
+        else leave = "Checked out";
+        return `<div class="pb-seg"><b>${esc(pbClock(x.a, p))} → ${esc(pbClock(x.b, p))}</b><span>${esc(enter)} · ${esc(leave)}</span><span class="gc-sub">${fmtMinSec(x.b - x.a)}</span></div>`;
+      }).join("");
+      rows.push(`<div class="pb-quarter">
+        <div class="pb-q">${periodLabel(p)}</div>
+        <div class="pb-q-main">
+          <div class="pb-bar" aria-label="${periodLabel(p)}: ${fmtMinSec(total)} on court">${bars}${foulMarks}</div>
+          <div class="pb-segs">${details || '<div class="gc-sub">Did not play this period</div>'}</div>
+          ${fouls.length ? `<div class="pb-fouls">Fouls: ${fouls.map((f) => esc(f.clock)).join(", ")}</div>` : ""}
+        </div>
+        <div class="pb-q-total">${fmtMinSec(total)}</div>
+      </div>`);
+    }
+    const stintRows = tl.stints.map((st, i) => {
+      const startP = periodOf(st.start);
+      const endP = periodOf(Math.max(st.start, st.end - 0.001));
+      const pm = fmtPM(st.pm);
+      return `<tr><td>Stint ${i + 1}</td><td>${periodLabel(startP)} ${esc(pbClock(st.start, startP))}</td><td>${periodLabel(endP)} ${esc(pbClock(st.end, endP))}</td><td>${fmtMinSec(st.end - st.start)}</td><td class="${pm.cls}">${pm.text}</td></tr>`;
+    }).join("");
+    const total = tl.stints.reduce((n, st) => n + st.end - st.start, 0);
+    return `<div class="pb-timeline">
+      <div class="gc-sec-title"><span>Stint Timeline</span><span class="pb-legend"><i class="pb-key"></i>On court <i class="pb-key foul"></i>Foul · ${fmtMinSec(total)} total</span></div>
+      ${rows.join("")}
+      <details class="pb-details">
+        <summary>All ${tl.stints.length} continuous stint${tl.stints.length === 1 ? "" : "s"} and plus-minus</summary>
+        <div class="gc-box-scroll"><table class="gc-box-table">
+          <thead><tr><th>Stint</th><th>In</th><th>Out</th><th>Time</th><th>+/-</th></tr></thead>
+          <tbody>${stintRows}</tbody>
+        </table></div>
+      </details>
+      <div class="gc-note">Times are game-clock time remaining. Stints are derived from ESPN play-by-play and may differ slightly from official minutes.</div>
+    </div>`;
+  }
+
+  function pbRenderPlayer(data, fallbackName) {
+    const { summary, teamInfo, player } = data;
+    if (!player) return `<div class="gc-empty">${esc(fallbackName)} was not found in this ESPN box score. The full game is shown below.</div>`;
+    const gcData = summary.gamecast;
+    const flags = gcData.flagsByPlayer.get(player.id) || [];
+    const st = player.stats;
+    const pm = st ? fmtPM(st.pm) : null;
+    const stats = st ? [
+      ["MIN", st.minStr || "0"], ["PTS", st.pts], ["REB", st.reb], ["AST", st.ast],
+      ["STL", st.stl], ["BLK", st.blk], ["TO", st.to], ["PF", st.pf],
+      ["FG", st.fg], ["3PT", st.tp], ["FT", st.ft], ["+/-", pm.text],
+    ] : [];
+    return `<section class="gc-panel pb-player">
+      <div class="pb-player-head">
+        <h3>${esc(player.name)}</h3>
+        <span class="gc-sub">${esc(teamInfo.abbr)} · ${player.dnp ? "Did not play" : player.starter ? "Starter" : "Bench"}</span>
+        ${flags.map((f) => `<span class="gc-flag ${f.cls}">${esc(f.text)}</span>`).join("")}
+      </div>
+      ${stats.length ? `<div class="pb-stats">${stats.map(([k, v]) => `<div><span>${k}</span><b>${esc(v)}</b></div>`).join("")}</div>` : ""}
+      ${pbRenderTimeline(data)}
+    </section>`;
+  }
+
+  function pbRender(view) {
+    if (!view || view !== pbView || !view.panel) return;
+    const g = view.game;
+    const ymd = view.ymd || pbGameDate(g.date);
+    const dateLabel = ymd ? fmtDateLabel(ymd) : String(g.date || "");
+    let body = "";
+    if (view.error) {
+      body = `<div class="gc-empty" role="status"><b>Game data unavailable.</b><div style="margin-top:6px">${esc(view.error)}</div><button type="button" class="gc-btn" data-pb-retry="1" style="margin-top:14px">Retry</button></div>`;
+    } else if (!view.data) {
+      body = '<div class="gc-empty" role="status">Loading box score and gamecast…</div>';
+    } else {
+      const { summary: s, teamInfo, oppInfo, player } = view.data;
+      const embedded = { focusId: player ? player.id : "", player, teamId: teamInfo.id, allSubs: view.allSubs };
+      const emptyProps = { count: 0 };
+      const box = (t) => {
+        const b = s.boxByTeam.get(t.id);
+        return b ? renderBoxTeamCard(t, b, emptyProps, s, embedded)
+          : `<div class="gc-empty">Box score data unavailable for ${esc(t.name)}.</div>`;
+      };
+      const subs = s.gamecast.hasPlays
+        ? renderSubFeedPanel(s, s.gamecast, embedded)
+        : '<div class="gc-empty">Substitution data is unavailable for this game.</div>';
+      const periods = Math.max(s.away.linescores.length, s.home.linescores.length);
+      const linescore = periods ? `<details class="pb-details"><summary>Scoring by quarter</summary><div class="gc-box-scroll"><table class="gc-box-table">
+        <thead><tr><th>Team</th>${Array.from({ length: periods }, (_, i) => "<th>" + periodLabel(i + 1) + "</th>").join("")}<th>T</th></tr></thead>
+        <tbody>${[s.away, s.home].map((t) => `<tr><td>${esc(t.abbr)}</td>${Array.from({ length: periods }, (_, i) => "<td>" + esc(t.linescores[i] ?? "—") + "</td>").join("")}<td>${esc(t.score ?? "—")}</td></tr>`).join("")}</tbody>
+      </table></div></details>` : "";
+      body = `
+        <section class="gc-panel pb-score">
+          <div class="pb-score-main">
+            <span>${esc(s.away.name)} <b>${esc(s.away.score ?? "—")}</b></span>
+            <span class="gc-sub">@</span>
+            <span>${esc(s.home.name)} <b>${esc(s.home.score ?? "—")}</b></span>
+          </div>
+          <div class="gc-sub">${esc(dateLabel)} · ${esc(s.statusDetail || (s.state === "post" ? "Final" : ""))}${s.venue ? " · " + esc(s.venue) : ""}</div>
+          ${linescore}
+        </section>
+        ${pbRenderPlayer(view.data, g.player)}
+        <div class="pb-subs">${subs}</div>
+        <div class="gc-subtabs">
+          <div class="gc-subtab-btns">
+            <button type="button" class="gc-subtab ${view.tab === "box" ? "on" : ""}" data-pb-tab="box">Full Box Score</button>
+            <button type="button" class="gc-subtab ${view.tab === "gamecast" ? "on" : ""}" data-pb-tab="gamecast">Gamecast &amp; Lineups</button>
+          </div>
+        </div>
+        <div class="pb-game-content">${view.tab === "gamecast"
+          ? renderGamecastTab(s, { ...embedded, hideSubs: true })
+          : box(teamInfo) + box(oppInfo)}</div>`;
+    }
+    const opened = [...view.panel.querySelectorAll("details")].map((d) => d.open);
+    view.panel.innerHTML = `
+      <div class="pb-top">
+        <button type="button" class="gc-btn" data-pb-back="1">← Back to game log</button>
+        <span class="pb-title">${esc(g.match || (g.team + " vs " + g.opp))} · ${esc(dateLabel)}</span>
+      </div>
+      ${body}`;
+    [...view.panel.querySelectorAll("details")].forEach((d, i) => { if (opened[i]) d.open = true; });
+    view.panel.querySelectorAll(".gc-box-table tbody tr").forEach((tr) => {
+      const first = tr.querySelector("td:first-child b");
+      if (first && view.data && view.data.player && first.textContent.trim() === view.data.player.name) tr.classList.add("pb-focus");
+    });
+  }
+
+  function pbMount(view) {
+    const card = document.getElementById("popupCard");
+    const pane = card && card.querySelector('.pop-pane[data-pop-pane="log"]');
+    if (!pane) return false;
+    const list = document.createElement("div");
+    list.className = "pb-original";
+    while (pane.firstChild) list.appendChild(pane.firstChild);
+    list.hidden = true;
+    const panel = document.createElement("div");
+    panel.className = "pb-view";
+    pane.append(list, panel);
+    view.pane = pane;
+    view.list = list;
+    view.panel = panel;
+    pbRender(view);
+    return true;
+  }
+
+  function pbShowTop(view) {
+    const card = document.getElementById("popupCard");
+    const body = view.pane && view.pane.closest(".pop-body");
+    if (body) body.scrollTop = 0;
+    if (card && view.panel && card.scrollHeight > card.clientHeight) {
+      const tabs = card.querySelector(".pop-tabs");
+      if (tabs) tabs.scrollIntoView({ block: "start" });
+    }
+  }
+
+  async function pbStart(view) {
+    view.error = "";
+    view.data = null;
+    pbRender(view);
+    try {
+      const data = await pbLoad(view);
+      if (pbView !== view) return;
+      view.data = data;
+    } catch (err) {
+      if (pbView !== view) return;
+      view.error = err && err.name === "AbortError"
+        ? "ESPN took too long to respond. Try again."
+        : (err && err.message) || "The game could not be loaded.";
+    }
+    try {
+      pbRender(view);
+    } catch (err) {
+      view.data = null;
+      view.error = "The game data could not be displayed.";
+      pbRender(view);
+    }
+  }
+
+  function pbBack() {
+    const view = pbView;
+    if (!view) return;
+    pbView = null;
+    if (view.pane && view.pane.isConnected) {
+      while (view.list.firstChild) view.pane.appendChild(view.list.firstChild);
+      view.list.remove();
+      view.panel.remove();
+      const card = document.getElementById("popupCard");
+      const body = view.pane.closest(".pop-body");
+      if (body) body.scrollTop = view.bodyScroll;
+      if (card) card.scrollTop = view.cardScroll;
+      const button = view.button && view.button.isConnected
+        ? view.button
+        : [...view.pane.querySelectorAll("[data-pb-game]")].find((b) => b.dataset.pbGame === view.raw);
+      if (button) button.focus({ preventScroll: true });
+      if (body) body.scrollTop = view.bodyScroll;
+      if (card) card.scrollTop = view.cardScroll;
+    }
+  }
+
+  document.addEventListener("click", (e) => {
+    if (!e.target || !e.target.closest) return;
+    const open = e.target.closest("#popupCard [data-pb-game]");
+    if (open) {
+      let game;
+      try { game = JSON.parse(open.dataset.pbGame); } catch (_) { return; }
+      const card = document.getElementById("popupCard");
+      const body = open.closest(".pop-body");
+      if (pbView) pbBack();
+      const view = {
+        game,
+        raw: open.dataset.pbGame,
+        button: open,
+        key: typeof state !== "undefined" ? state.popupKey : "",
+        bodyScroll: body ? body.scrollTop : 0,
+        cardScroll: card ? card.scrollTop : 0,
+        tab: "box",
+        allSubs: false,
+        data: null,
+        error: "",
+      };
+      pbView = view;
+      if (!pbMount(view)) { pbView = null; return; }
+      pbShowTop(view);
+      const back = view.panel.querySelector("[data-pb-back]");
+      if (back) back.focus({ preventScroll: true });
+      pbStart(view);
+      return;
+    }
+    const control = e.target.closest("#popupCard .pb-view button");
+    if (!control || !pbView) return;
+    if (control.hasAttribute("data-pb-back")) {
+      pbBack();
+    } else if (control.hasAttribute("data-pb-retry")) {
+      if (pbView.ymd) {
+        [pbView.ymd, shiftDate(pbView.ymd, -1), shiftDate(pbView.ymd, 1)].forEach((d) => pbSchedCache.delete(d));
+      }
+      if (pbView.eventId) pbSummaryCache.delete(pbView.eventId);
+      pbStart(pbView);
+    } else if (control.hasAttribute("data-pb-tab")) {
+      pbView.tab = control.dataset.pbTab;
+      pbRender(pbView);
+      const again = pbView.panel.querySelector('[data-pb-tab="' + pbView.tab + '"]');
+      if (again) again.focus({ preventScroll: true });
+    } else if (control.hasAttribute("data-pb-subs")) {
+      pbView.allSubs = control.dataset.pbSubs === "all";
+      pbRender(pbView);
+    }
+  });
+
+  window.nbaPastBox = {
+    toEspnDate: (raw) => pbGameDate(raw).replace(/-/g, ""),
+    preparePopup(key) {
+      if (!pbView) return;
+      const popup = document.getElementById("popup");
+      if (!popup || popup.hidden || pbView.key !== key) pbView = null;
+    },
+    restorePopup() {
+      if (!pbView) return;
+      if (!pbMount(pbView)) { pbView = null; return; }
+      if (typeof state !== "undefined") {
+        state.popupTab = "log";
+        const card = document.getElementById("popupCard");
+        card.querySelectorAll("[data-pop-tab]").forEach((b) => b.classList.toggle("on", b.dataset.popTab === "log"));
+        card.querySelectorAll("[data-pop-pane]").forEach((p) => { p.hidden = p.dataset.popPane !== "log"; });
+      }
+    },
+    reset() { pbView = null; },
+  };
 
   // ---------- Public Hooks for app.js ----------
   window.renderNbaGamecast = function () {

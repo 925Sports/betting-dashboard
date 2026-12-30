@@ -859,3 +859,77 @@ body.gc-active .filters { display: none !important; }
     display: none;
   }
 }
+
+/* Completed-game research in the NBA player popup */
+.pb-cell { text-align: center; white-space: nowrap; }
+.pb-open {
+  background: rgba(61, 123, 255, 0.14);
+  color: #9ec0ff;
+  border: 1px solid #2f466b;
+  border-radius: 6px;
+  padding: 2px 7px;
+  font: inherit;
+  font-size: 10.5px;
+  font-weight: 750;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.pb-open:hover, .pb-open:focus-visible { background: #1f4fd0; color: #fff; border-color: #3d7bff; }
+.pb-original[hidden] { display: none !important; }
+.pb-view { color: var(--text); min-width: 0; padding-bottom: 10px; }
+.pb-top {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  background: #101827;
+  padding: 4px 0 10px;
+  margin-bottom: 10px;
+}
+.pb-title { font-size: 13px; font-weight: 800; }
+.pb-score, .pb-player, .pb-subs { margin-bottom: 14px; }
+.pb-score-main { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 10px; font-size: 14px; font-weight: 700; margin-bottom: 5px; }
+.pb-score-main b { color: #fff; font-size: 18px; margin-left: 4px; font-variant-numeric: tabular-nums; }
+.pb-score > .gc-sub { text-align: center; }
+.pb-player-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.pb-player-head h3 { margin: 0; font-size: 16px; color: var(--text); }
+.pb-stats { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 5px; margin-bottom: 16px; }
+.pb-stats > div { background: var(--panel-2); border: 1px solid var(--line); border-radius: 7px; padding: 6px 2px; text-align: center; min-width: 0; }
+.pb-stats span { display: block; font-size: 10px; color: var(--muted); font-weight: 750; }
+.pb-stats b { display: block; font-size: 14px; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.pb-timeline { border-top: 1px solid var(--line); padding-top: 12px; }
+.pb-legend { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600; text-transform: none; letter-spacing: 0; flex-wrap: wrap; }
+.pb-key { display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: #3d7bff; }
+.pb-key.foul { width: 3px; background: #e7b549; margin-left: 5px; }
+.pb-quarter { display: grid; grid-template-columns: 38px minmax(0, 1fr) 44px; gap: 10px; align-items: start; padding: 8px 0; border-bottom: 1px solid rgba(28, 42, 63, 0.7); }
+.pb-q { font-size: 12px; font-weight: 800; color: var(--text); padding-top: 1px; }
+.pb-q-total { font-size: 12px; font-weight: 800; text-align: right; font-variant-numeric: tabular-nums; }
+.pb-bar { position: relative; height: 14px; background: #1a263c; border-radius: 4px; overflow: hidden; margin-bottom: 6px; }
+.pb-bar-on { position: absolute; top: 0; bottom: 0; background: #3d7bff; }
+.pb-foul-mark { position: absolute; top: 0; bottom: 0; width: 3px; transform: translateX(-50%); background: #e7b549; }
+.pb-segs { display: flex; flex-wrap: wrap; gap: 5px 12px; }
+.pb-seg { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: 11.5px; color: #c5d0e0; font-variant-numeric: tabular-nums; }
+.pb-seg b { color: var(--text); }
+.pb-fouls { margin-top: 4px; font-size: 11px; color: var(--yellow); }
+.pb-details { margin-top: 10px; font-size: 12px; }
+.pb-details summary { cursor: pointer; color: #9ec0ff; font-weight: 700; }
+.pb-details[open] summary { margin-bottom: 8px; }
+.pb-subs .gc-sub-feed { max-height: 250px; }
+.pb-view .gc-props-col { display: none; }
+.pb-view .gc-box-table tr.pb-focus td { background: rgba(61, 123, 255, 0.18); }
+.pb-view .gc-box-table tr.pb-focus td:first-child { box-shadow: inset 3px 0 0 #3d7bff; }
+.pb-view .gc-box-table th, .pb-view .gc-box-table td { padding: 6px 5px; }
+.pb-view .gc-box-table th:first-child, .pb-view .gc-box-table td:first-child { padding-left: 10px; }
+.pb-view .gc-empty { padding: 20px 14px; }
+@media (max-width: 700px) {
+  .pb-stats { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .pb-quarter { grid-template-columns: 30px minmax(0, 1fr) 38px; gap: 6px; }
+  .pb-score-main { font-size: 12px; gap: 6px; }
+}
+.pb-seg { background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; padding: 3px 7px; }
+
+.pb-view .gc-two-col > .gc-panel:only-child { grid-column: 1 / -1; }

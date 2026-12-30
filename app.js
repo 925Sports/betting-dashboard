@@ -9748,6 +9748,7 @@ document.addEventListener("click", (e) => {
 });
 
 function closePopup() {
+  window.nbaPastBox?.reset();
   const el = $("popup");
   if (el) el.hidden = true;
 }
@@ -10577,6 +10578,19 @@ function logHistSummaryCards(p, focus, gamesLabel) {
     + "</div>";
 }
 
+// Button data for a completed NBA game; uses the team the player was on for that game.
+function nbaPastBoxCell(g, player) {
+  const data = {
+    date: g.date || "",
+    team: g.team || "",
+    opp: g.opp || "",
+    match: g.match || "",
+    player: g.name || player || "",
+  };
+  const label = "Open box score for " + data.player + ", " + (data.match || data.opp) + ", " + data.date;
+  return '<td class="pb-cell"><button type="button" class="pb-open" data-pb-game="' + escapeHtml(JSON.stringify(data)) + '" title="' + escapeHtml(label) + '" aria-label="' + escapeHtml(label) + '">Box</button></td>';
+}
+
 function logHistVsOppSection(d, focus) {
   if (!d.opp || !d.hasGame) return "";
   const games = d.games.filter((g) => g.oppKey && g.oppKey === d.opp);
@@ -10588,12 +10602,12 @@ function logHistVsOppSection(d, focus) {
     const when = d.sport === "NFL" ? String(g.raw.season || "").slice(2) + " W" + g.raw.week : escapeHtml(logHistDateLabel(g.date, d.multiSeason));
     const v = g.value;
     const extra = d.sport === "NFL" ? (g.snaps ?? "—") : (g.min ?? "—");
-    return "<tr><td>" + when + '</td><td class="match">' + (g.home ? "vs" : "@") + " " + escapeHtml(g.opp) + logHistTeamBadge(d, g) + "</td><td>" + extra + '</td><td class="' + propMark(v, { line: p.ln }) + '">' + (v == null ? "—" : v) + "</td></tr>";
+    return "<tr><td>" + when + '</td><td class="match">' + (g.home ? "vs" : "@") + " " + escapeHtml(g.opp) + logHistTeamBadge(d, g) + "</td><td>" + extra + '</td><td class="' + propMark(v, { line: p.ln }) + '">' + (v == null ? "—" : v) + "</td>" + (d.sport === "NBA" ? nbaPastBoxCell(g.raw, focus.player) : "") + "</tr>";
   }).join("");
   return '<div class="log-vs">' + head
     + logHistSummaryCards(p, focus, String(games.length))
     + '<div class="log-scroll"><table class="popup-table popup-logs log-vs-table">'
-    + "<thead><tr><th>" + (d.sport === "NFL" ? "Week" : "Date") + "</th><th>Opp</th><th>" + (d.sport === "NFL" ? "Snaps" : "Min") + "</th><th>" + escapeHtml(stat || "Prop") + "</th></tr></thead>"
+    + "<thead><tr><th>" + (d.sport === "NFL" ? "Week" : "Date") + "</th><th>Opp</th><th>" + (d.sport === "NFL" ? "Snaps" : "Min") + "</th><th>" + escapeHtml(stat || "Prop") + "</th>" + (d.sport === "NBA" ? "<th>Box</th>" : "") + "</tr></thead>"
     + "<tbody>" + rows + "</tbody></table></div></div>";
 }
 
@@ -10713,6 +10727,7 @@ function nbaLogBlock(name, focus) {
     return `<tr${hg ? logHistRowAttrs(hd, hg) : ""}>
     <td>${escapeHtml(logHistDateLabel(g.date, showYear))}</td>
     <td class="match">${g.home === false ? "@" : "vs"} ${escapeHtml(hg ? hg.opp : (g.opp || ""))}${hg ? logHistTeamBadge(hd, hg) : ""}</td>
+    ${nbaPastBoxCell(g, name)}
     <td>${escapeHtml(g.minRaw || (g.min ?? "—"))}</td>
     <td class="${propMark(prop, focus)}">${prop == null ? "—" : prop}</td>
     <td>${g.pts ?? "—"}</td>
@@ -10742,7 +10757,7 @@ function nbaLogBlock(name, focus) {
     ${search}
     <div class="log-scroll"><table class="popup-table popup-logs dfs-log">
       <thead><tr>
-        <th data-sort="date">Date</th><th data-sort="opp">Opp</th><th data-sort="min">Min</th><th data-sort="prop">Prop</th><th data-sort="pts">Pts</th><th data-sort="oreb">OREB</th><th data-sort="dreb">DREB</th><th data-sort="reb">Reb</th><th data-sort="ast">Ast</th><th data-sort="pf">PF</th><th data-sort="fgm">FGM</th><th data-sort="fga">FGA</th><th>2P</th><th data-sort="fg3">3PM</th><th data-sort="fg3a">3PA</th><th data-sort="ftm">FTM</th><th data-sort="fta">FTA</th><th data-sort="stl">Stl</th><th data-sort="blk">Blk</th><th data-sort="to">TO</th>
+        <th data-sort="date">Date</th><th data-sort="opp">Opp</th><th>Box</th><th data-sort="min">Min</th><th data-sort="prop">Prop</th><th data-sort="pts">Pts</th><th data-sort="oreb">OREB</th><th data-sort="dreb">DREB</th><th data-sort="reb">Reb</th><th data-sort="ast">Ast</th><th data-sort="pf">PF</th><th data-sort="fgm">FGM</th><th data-sort="fga">FGA</th><th>2P</th><th data-sort="fg3">3PM</th><th data-sort="fg3a">3PA</th><th data-sort="ftm">FTM</th><th data-sort="fta">FTA</th><th data-sort="stl">Stl</th><th data-sort="blk">Blk</th><th data-sort="to">TO</th>
       </tr></thead>
       <tbody>${useHist ? hGames.map((hg) => row(hg.raw, hg)).join("") : recs.map((g) => row(g)).join("")}</tbody>
     </table></div>
@@ -10962,6 +10977,7 @@ function openPlayerPopup(player, eventId, market, side, line, book, opts) {
     state.popupChartAll = false;
     state.popupTab = state.popupTab && state.popupKey.startsWith(`${player}|`) ? state.popupTab : "bet";
   }
+  window.nbaPastBox?.preparePopup(popupKey);
   state.popupKey = popupKey;
   const all = state.data?.props || [];
   const key = nameKey(player);
@@ -11274,6 +11290,7 @@ function openPlayerPopup(player, eventId, market, side, line, book, opts) {
     </div>
   `;
   $("popup").hidden = false;
+  window.nbaPastBox?.restorePopup();
   ensureProjTabData(focus);
   $("popupClose").onclick = closePopup;
   const slipBtn = $("popupSlip");
