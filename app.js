@@ -5707,7 +5707,7 @@ function setTab(view) {
 
 function syncTabs() {
   const group = groupOf(state.view);
-  const sectionOn = ["preview", "slip", "bets", "volume", "howto"].includes(state.section);
+  const sectionOn = ["preview", "slip", "bets", "volume", "howto", "gamecast"].includes(state.section);
   document.querySelectorAll(".mgroup").forEach((b) => b.classList.toggle("on", !sectionOn && b.dataset.group === group));
   document.querySelectorAll(".tab[data-view]").forEach((b) => {
     const g = b.dataset.group;
@@ -8079,13 +8079,15 @@ function showSectionWraps() {
   if (slip) slip.hidden = state.section !== "slip";
   const bets = $("betsPanel");
   if (bets) bets.hidden = state.section !== "bets";
-  ["previewWrap", "gamesWrap", "volumeWrap", "moversWrap", "newsWrap", "injWrap", "logsWrap", "stacksWrap"].forEach((id) => {
+  if (state.section !== "gamecast" && typeof window.stopNbaGamecastPolling === "function") window.stopNbaGamecastPolling();
+  ["previewWrap", "gamesWrap", "volumeWrap", "moversWrap", "newsWrap", "injWrap", "logsWrap", "stacksWrap", "gamecastWrap"].forEach((id) => {
     const el = $(id);
     if (el) el.style.display = "none";
   });
   const presetsBar = $("presetsBar");
   if (presetsBar) presetsBar.style.display = state.section === "props" ? "flex" : "none";
   if (books) books.style.display = state.section === "props" ? "flex" : "none";
+  if (filt) filt.style.display = state.section === "gamecast" ? "none" : "";
   if (filt) [...filt.querySelectorAll("select, label, input")].forEach((el) => {
     if (el.id === "sport" || el.id === "section" || el.id === "q") return;
     if (el.id === "when") {
@@ -8807,6 +8809,7 @@ function render(full) {
   if (sec === "slip") { renderSlip(); return; }
   if (sec === "bets") { renderBets(); return; }
   if (sec === "preview") { renderPreview(); return; }
+  if (sec === "gamecast") { if (typeof window.renderNbaGamecast === "function") window.renderNbaGamecast(); return; }
   if (sec === "games") { renderGames(); return; }
   if (sec === "volume") { renderVolume(); return; }
   if (sec === "movers") { renderMovers(); return; }

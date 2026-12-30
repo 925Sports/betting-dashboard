@@ -15,6 +15,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="+EV Dashboard" />
   <link rel="stylesheet" href="./styles.css?v=1226fix1" />
+  <link rel="stylesheet" href="./nba-gamecast.css?v=1230gc1" />
 </head>
 <body>
   <div id="loader" class="loader boot-mode">
@@ -82,6 +83,7 @@
       </div>
       <nav class="tabs tool-tabs">
         <button class="tab" data-section="preview" type="button">Game Preview</button>
+        <button class="tab" data-section="gamecast" type="button">NBA Live</button>
         <button class="tab" data-section="slip" type="button">Bet Slips</button>
         <button class="tab" data-section="bets" type="button">My Bets</button>
         <button class="tab" data-section="volume" type="button">Volume</button>
@@ -127,6 +129,7 @@
         <option value="bets">My Bets</option>
         <option value="slip">Bet slips</option>
         <option value="preview">Game preview</option>
+        <option value="gamecast">NBA Schedule &amp; Gamecast</option>
         <option value="games">Game lines</option>
         <option value="volume">Kalshi volume</option>
         <option value="news">NFL news</option>
@@ -443,6 +446,8 @@
       </table>
       <div class="empty" id="gamesEmpty" style="display:none">No game lines yet.</div>
     </div>
+    <div class="intel-wrap gc-wrap" id="gamecastWrap" style="display:none"></div>
+
     <div class="intel-wrap hu-wrap" id="howtoWrap" style="display:none">
       <section class="hu-hero">
         <span class="hu-eyebrow">925 Sports · Member guide</span>
@@ -668,7 +673,8 @@
     <div class="popup-card" id="popupCard"></div>
   </div>
   <div id="flagTip" class="flag-tip" hidden></div>
-  <script src="./app.js?v=1230proj2"></script>
+  <script src="./app.js?v=1230gc1"></script>
+  <script src="./nba-gamecast.js?v=1230gc1"></script>
   <div id="tourRoot" hidden aria-hidden="true">
     <div class="tour-blocker cut" id="tourBlocker"></div>
     <div id="tourSpot" hidden></div>
