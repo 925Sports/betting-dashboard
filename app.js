@@ -2260,6 +2260,502 @@ function renderProjectionsChart(focus) {
   <div class="corr-why" style="margin-top:6px">Matched by player + stat type from PP+CD standard lines. Green is above the line. Red is below it.</div>`;
 }
 
+// ---------------------------------------------------------------------------
+// NFL + CBB versions of the popup "Projections" tab.
+// The NBA tab (renderProjectionsChart / onOffHtml) is unchanged.
+// ---------------------------------------------------------------------------
+const NFL_SNAP_FEED_URL = "https://raw.githubusercontent.com/925Sports/925Sports-nfl-dfs-data/main/projections_feed.json";
+const CBB_GAME_LOG_URL = "https://raw.githubusercontent.com/925Sports/925Sports-cbb-dfs-data/main/cbb_game_log.csv";
+
+function projNameKey(name) {
+  return normName(name).replace(/\b(jr|sr|ii|iii|iv|v)\b/g, " ").replace(/\s+/g, "");
+}
+
+function projNum(v) {
+  if (v == null) return null;
+  const s = String(v).trim();
+  if (!s) return null;
+  const n = Number(s.replace(/,/g, ""));
+  return Number.isFinite(n) ? n : null;
+}
+
+function projPos(v) {
+  const n = projNum(v);
+  return n != null && n > 0 ? n : null;
+}
+
+function projMean(nums) {
+  const list = (nums || []).filter((n) => n != null && Number.isFinite(n));
+  if (!list.length) return null;
+  return list.reduce((a, b) => a + b, 0) / list.length;
+}
+
+function projFmt(v, d = 1) {
+  return v == null ? "" : Number(v).toFixed(d);
+}
+
+// Shared chart markup, same structure and colors as the NBA projections chart.
+function projChartHtml(bars, line, metaBits, footer) {
+  const trackH = 140;
+  const max = Math.max(...bars.map((b) => Number(b.value)), line) * 1.15;
+  const linePx = Math.max(1, Math.min(trackH - 1, Math.round((line / max) * trackH)));
+  const barHtml = bars.map((b) => {
+    const v = Number(b.value);
+    const hPx = Math.max(3, Math.round((v / max) * trackH));
+    const rel = Math.abs(v - line) < 0.05 ? "push" : (v > line ? "over" : "under");
+    return `<div class="log-col" title="${escapeHtml(b.tip || `${b.label}: ${v.toFixed(1)}`)}">
+      <div class="log-val ${rel}">${v.toFixed(1)}</div>
+      <div class="log-track">
+        <b class="log-bar ${rel}" style="height:${hPx}px"></b>
+      </div>
+      <div class="log-lab">${escapeHtml(b.label)}</div>
+    </div>`;
+  }).join("");
+  const meta = (metaBits || []).filter(Boolean).join(" · ");
+  return `${meta ? `<div class="popup-stat proj-meta" style="margin-bottom:8px">${meta}</div>` : ""}
+  <div class="chart-row proj-chart">
+    <div class="proj-plot">
+      <div class="log-bars proj-bars" style="--slots:${bars.length}">${barHtml}</div>
+      <div class="proj-line-layer" aria-hidden="true">
+        <i class="proj-hline" style="bottom:${linePx}px"></i>
+        <span class="proj-hline-pill" style="bottom:${linePx}px">Line ${line.toFixed(1)}</span>
+      </div>
+    </div>
+  </div>
+  <div class="corr-why" style="margin-top:6px">${footer}</div>`;
+}
+
+function projMetaBit(label, value) {
+  return `<span class="proj-meta-bit">${label}: <b>${value}</b></span>`;
+}
+
+// Other rows for the same player + stat (alternate / demon / goblin lines carry the same
+// Underdog line and sheet values, so a missing field on the focused row can come from a sibling).
+function projSiblingRows(focus) {
+  const sport = sportOf(focus);
+  const key = nameKey(focus.player);
+  const sk = ppStdStatKey(focus.stat);
+  return (state.data?.props || []).filter((r) => sportOf(r) === sport && nameKey(r.player) === key && ppStdStatKey(r.stat) === sk);
+}
+
+function projFirstField(focus, pick) {
+  const own = pick(focus);
+  if (own != null) return own;
+  for (const r of projSiblingRows(focus)) {
+    const v = pick(r);
+    if (v != null) return v;
+  }
+  return null;
+}
+
+function projUnderdogLine(focus) {
+  return projFirstField(focus, (r) => postedLineNumber(r.dfs?.underdog?.line));
+}
+
+// ----- NFL: snap-based projections -----
+
+async function loadNflSnapFeed() {
+  if (state.nflSnapFeed || state.nflSnapFeedLoading) return state.nflSnapFeed || null;
+  state.nflSnapFeedLoading = true;
+  try {
+    const res = await fetch(NFL_SNAP_FEED_URL, { cache: "no-cache" });
+    if (!res.ok) throw new Error(String(res.status));
+    const data = await res.json();
+    const byName = new Map();
+    Object.values(data?.slates || {}).forEach((slate) => {
+      Object.values(slate?.players || {}).forEach((p) => {
+        if (!p?.name) return;
+        const k = projNameKey(p.name);
+        const list = byName.get(k) || [];
+        const team = String(p.team || "").toUpperCase();
+        // Same player repeats across slates with identical snap projections; keep one per team.
+        if (!list.some((x) => x.team === team)) {
+          list.push({
+            name: p.name,
+            team,
+            opp: String(p.opp || "").toUpperCase(),
+            pos: String(p.pos || "").toUpperCase(),
+            snaps: projNum(p.projected_snaps),
+            teamSnaps: projNum(p.projected_team_snaps),
+            snapPct: projNum(p.snap_pct),
+            archetype: String(p.archetype || ""),
+          });
+        }
+        byName.set(k, list);
+      });
+    });
+    state.nflSnapFeed = byName;
+  } catch (_) {
+    state.nflSnapFeed = state.nflSnapFeed || new Map();
+    state.nflSnapFeedFailed = true;
+  }
+  state.nflSnapFeedLoading = false;
+  refreshNbaViews();
+  return state.nflSnapFeed;
+}
+
+function nflSnapFeedOf(focus) {
+  const map = state.nflSnapFeed;
+  if (!map || !map.size) return null;
+  const alias = { LA: "LAR", JAC: "JAX", WSH: "WAS" };
+  const rawTeam = String(focus.nfl_team || intelPlayer(focus.player)?.team || "").toUpperCase();
+  const team = alias[rawTeam] || rawTeam;
+  let list = map.get(projNameKey(focus.player));
+  if (!list || !list.length) {
+    // Nickname fallback (Matt Hibner -> Matthew Hibner): same team, same last name and first
+    // initial, only when exactly one feed player matches.
+    const parts = normName(focus.player).replace(/\b(jr|sr|ii|iii|iv|v)\b/g, " ").split(" ").filter(Boolean);
+    if (parts.length >= 2 && team) {
+      const last = parts[parts.length - 1];
+      const initial = parts[0][0];
+      const hits = [];
+      map.forEach((entries) => {
+        entries.forEach((x) => {
+          const xp = normName(x.name).replace(/\b(jr|sr|ii|iii|iv|v)\b/g, " ").split(" ").filter(Boolean);
+          if (x.team === team && xp.length >= 2 && xp[xp.length - 1] === last && xp[0][0] === initial) hits.push(x);
+        });
+      });
+      if (hits.length === 1) list = hits;
+    }
+  }
+  if (!list || !list.length) return null;
+  if (team) {
+    const hit = list.find((x) => x.team === team);
+    if (hit) return hit;
+  }
+  return list.length === 1 ? list[0] : null;
+}
+
+function nflSnapLogs(focus) {
+  const meta = intelPlayer(focus.player);
+  const gsis = focus.gsis_id || meta?.gsis_id;
+  return orderedLogs(intelLogs(gsis)).filter((g) => g && g.off_snaps != null && Number(g.off_snaps) > 0);
+}
+
+// Opponent DvP factor: what the opponent allows per game to this position, divided by the
+// league average allowed per game to that position (same grouping as the DVP tab).
+function nflDvpFactor(focus) {
+  const meta = intelPlayer(focus.player);
+  const pos = String(focus.nfl_pos || meta?.pos || focus.position || "").toUpperCase();
+  if (!["QB", "RB", "WR", "TE"].includes(pos)) return null;
+  const opp = upcomingOpp(focus) || nflSnapFeedOf(focus)?.opp || "";
+  if (!opp || !state.intel?.logs || !state.intel?.players) return null;
+  const byOpp = {};
+  Object.values(state.intel.players).forEach((p) => {
+    if (String(p.pos || "").toUpperCase() !== pos) return;
+    (state.intel.logs[p.gsis_id] || []).forEach((g) => {
+      if (g.season && Number(g.season) !== logSeason()) return;
+      const o = abbr(g.opp, focus);
+      if (!o) return;
+      const v = logValue(g, focus.stat);
+      if (v == null || !Number.isFinite(Number(v))) return;
+      const gameKey = `${g.season}|${g.week}|${o}`;
+      if (!byOpp[o]) byOpp[o] = {};
+      byOpp[o][gameKey] = (byOpp[o][gameKey] || 0) + Number(v);
+    });
+  });
+  const avgs = Object.entries(byOpp).map(([o, games]) => {
+    const totals = Object.values(games);
+    return { opp: o, avg: totals.reduce((a, b) => a + b, 0) / totals.length };
+  });
+  const hit = avgs.find((x) => x.opp === opp);
+  const league = projMean(avgs.map((x) => x.avg));
+  if (!hit || !(league > 0)) return null;
+  const rank = avgs.slice().sort((a, b) => b.avg - a.avg).findIndex((x) => x.opp === opp) + 1;
+  return { opp, pos, factor: hit.avg / league, allowed: hit.avg, league, rank, of: avgs.length };
+}
+
+function renderNflProjectionsChart(focus) {
+  const line = Number(displayLine(focus) ?? focus.line);
+  if (!Number.isFinite(line)) return `<div class="muted">No line on this bet.</div>`;
+  const statSupported = logValue({ off_snaps: 1 }, focus.stat) != null;
+  if (!statSupported) {
+    return `<div class="muted">No projection data for ${escapeHtml(focus.stat || "this stat")}. Snap-based projections cover the stats in the NFL game logs.</div>`;
+  }
+  const logs = nflSnapLogs(focus);
+  const feed = nflSnapFeedOf(focus);
+  const loading = state.nflSnapFeedLoading || (!state.nflSnapFeed && !state.nflSnapFeedFailed);
+
+  const snapGames = logs.map((g) => Number(g.off_snaps));
+  const avgSnaps = projMean(snapGames);
+  const l3Snaps = projMean(snapGames.slice(-3));
+  const avgSnapPct = projMean(logs.map((g) => projNum(g.off_pct)));
+
+  let projSnaps = null;
+  let projSnapsSrc = "";
+  if (feed && feed.snaps != null && feed.snaps > 0) {
+    projSnaps = feed.snaps;
+    projSnapsSrc = "DFS projections feed";
+  } else if (feed && feed.archetype === "OUT_INACTIVE") {
+    projSnapsSrc = "out";
+  } else if (l3Snaps != null && l3Snaps > 0) {
+    projSnaps = l3Snaps;
+    projSnapsSrc = "last 3 games average (no feed projection)";
+  }
+
+  const statTotal = logs.reduce((a, g) => a + (Number(logValue(g, focus.stat)) || 0), 0);
+  const snapTotal = snapGames.reduce((a, b) => a + b, 0);
+  const perSnap = snapTotal > 0 ? statTotal / snapTotal : null;
+  const seasonAvg = projMean(logs.map((g) => {
+    const v = logValue(g, focus.stat);
+    return v == null ? null : Number(v);
+  }));
+
+  const snapProj = perSnap != null && projSnaps != null ? perSnap * projSnaps : null;
+  const dvp = snapProj != null ? nflDvpFactor(focus) : null;
+  const dvpAdj = snapProj != null && dvp ? snapProj * dvp.factor : null;
+  const ppProj = projFirstField(focus, (r) => projPos(r.projection));
+  const trueAvg = projFirstField(focus, (r) => projPos(r.true_point));
+  const udLine = projUnderdogLine(focus);
+
+  const perSnapTxt = perSnap != null ? `${perSnap.toFixed(3)} ${focus.stat} per snap over ${logs.length} game${logs.length === 1 ? "" : "s"} (${statTotal} on ${snapTotal} snaps)` : "";
+  const bars = [
+    { label: "DVP Adj", value: dvpAdj, tip: dvp ? `DVP Adj: Snap Proj ${projFmt(snapProj)} × ${dvp.opp} DvP factor ${dvp.factor.toFixed(2)} (${dvp.opp} allows ${dvp.allowed.toFixed(1)} ${focus.stat} per game to ${dvp.pos}, league avg ${dvp.league.toFixed(1)}; rank ${dvp.rank} of ${dvp.of}, 1 allows the most)` : "" },
+    { label: "Snap Proj", value: snapProj, tip: `Snap Proj: ${perSnapTxt} × ${projFmt(projSnaps)} projected snaps (${projSnapsSrc})` },
+    { label: "Avg Proj", value: seasonAvg, tip: `Season average ${focus.stat} over ${logs.length} game${logs.length === 1 ? "" : "s"} with snaps` },
+    { label: "PP Proj", value: ppProj, tip: `Projection column on the NFL PrizePicks sheet: ${projFmt(ppProj)}` },
+    { label: "True Avg", value: trueAvg, tip: `True Point from the NFL PrizePicks sheet: ${projFmt(trueAvg)}` },
+    { label: "UD Line", value: udLine, tip: `Underdog line: ${projFmt(udLine)}` },
+  ].filter((b) => b.value != null && Number.isFinite(Number(b.value)));
+
+  if (!bars.length) {
+    if (loading) return `<div class="muted">Loading NFL projections…</div>`;
+    return `<div class="muted">No projection data for ${escapeHtml(focus.player)} (${escapeHtml(focus.stat || "this stat")}).</div>`;
+  }
+
+  const snapShare = feed && feed.snapPct != null && feed.snapPct > 0
+    ? feed.snapPct
+    : (feed && feed.snaps > 0 && feed.teamSnaps > 0 ? (feed.snaps / feed.teamSnaps) * 100 : null);
+  const metaBits = [
+    escapeHtml(focus.stat || ""),
+    projSnaps != null
+      ? projMetaBit(projSnapsSrc.startsWith("last 3") ? "Proj snaps (L3 avg)" : "Proj snaps", projFmt(projSnaps))
+      : (projSnapsSrc === "out" ? projMetaBit("Proj snaps", "0 (listed out)") : ""),
+    avgSnaps != null ? projMetaBit("Avg snaps", `${projFmt(avgSnaps)}${avgSnapPct != null ? ` (${Math.round(avgSnapPct)}%)` : ""}`) : "",
+    snapShare != null ? projMetaBit("Proj snap share", `${Math.round(snapShare)}%`) : "",
+    perSnap != null ? projMetaBit("Per snap", perSnap.toFixed(2)) : "",
+    dvp ? projMetaBit(`DvP ${escapeHtml(dvp.opp)}`, `×${dvp.factor.toFixed(2)}`) : "",
+    projMetaBit("Bet Line", line.toFixed(1)),
+  ];
+  const notes = [
+    "Snap Proj = season stat per snap × projected snaps.",
+    dvp ? "DVP Adj = Snap Proj × opponent DvP factor." : "",
+    "Avg Proj = season average.",
+    projSnapsSrc.startsWith("last 3") ? "Projected snaps were not in the DFS feed, so the last 3 games' average snaps are used." : "",
+    "Green is above the line. Red is below it.",
+  ].filter(Boolean).join(" ");
+  return projChartHtml(bars, line, metaBits, notes);
+}
+
+// ----- CBB: same layout as NBA, from the CBB PP sheet + CBB game logs -----
+
+function indexCbbSheetProj(rows) {
+  const map = new Map();
+  (rows || []).forEach((row) => {
+    const player = String(row["Player Name"] || "").trim();
+    const statRaw = String(row["Stat Type"] || "").trim();
+    if (!player || !statRaw) return;
+    const sk = nbaProjStatKey(statRaw);
+    if (!sk) return;
+    const key = `${projNameKey(player)}|${sk}`;
+    const odds = String(row["Odds Type"] || "").trim().toLowerCase();
+    const isStandard = odds === "standard" || odds === "";
+    const rec = {
+      stat: statRaw,
+      isStandard,
+      line: projPos(row["Line Score"]),
+      totalProjection: projPos(row["Total Projection"]),
+      dvpProj: projPos(row["DvP Projection"]),
+      oppDiff: projNum(row["Opp +/-"]),
+      avgProjected: projPos(row["Average Projected"]),
+      underdogLine: projPos(row["Underdog Line"]),
+      avgLine: projPos(row["Average Line"]),
+      truePointLine: projPos(row["True Point Average Line"]),
+      minAvg: projPos(row["MIN Avg"]),
+    };
+    const list = map.get(key) || [];
+    list.push(rec);
+    map.set(key, list);
+  });
+  state.cbbSheetProj = map;
+  return map;
+}
+
+async function loadCbbSheetProj() {
+  if (state.cbbSheetProj || state.cbbSheetProjLoading || !PP_SHEET_CSV.CBB) return state.cbbSheetProj || null;
+  state.cbbSheetProjLoading = true;
+  try {
+    const res = await fetch(PP_SHEET_CSV.CBB, { cache: "no-cache" });
+    if (!res.ok) throw new Error(String(res.status));
+    const rows = parseCsvRows(await res.text());
+    indexCbbSheetProj(rows);
+
+  } catch (_) {
+    state.cbbSheetProj = state.cbbSheetProj || new Map();
+    state.cbbSheetProjFailed = true;
+  }
+  state.cbbSheetProjLoading = false;
+  refreshNbaViews();
+  return state.cbbSheetProj;
+}
+
+async function loadCbbGameLogs() {
+  if (state.cbbGameLogs || state.cbbGameLogsLoading) return state.cbbGameLogs || null;
+  state.cbbGameLogsLoading = true;
+  try {
+    const res = await fetch(CBB_GAME_LOG_URL, { cache: "no-cache" });
+    if (!res.ok) throw new Error(String(res.status));
+    const rows = parseCsvRows(await res.text());
+    const map = new Map();
+    rows.forEach((r) => {
+      const k = projNameKey(r.PLAYER);
+      if (!k) return;
+      const list = map.get(k) || [];
+      list.push(r);
+      map.set(k, list);
+    });
+    state.cbbGameLogs = map;
+  } catch (_) {
+    state.cbbGameLogs = state.cbbGameLogs || new Map();
+    state.cbbGameLogsFailed = true;
+  }
+  state.cbbGameLogsLoading = false;
+  refreshNbaViews();
+  return state.cbbGameLogs;
+}
+
+function cbbSheetProjOf(player, stat) {
+  const map = state.cbbSheetProj;
+  if (!map || !player || !stat) return null;
+  const list = map.get(`${projNameKey(player)}|${nbaProjStatKey(stat)}`);
+  if (!list || !list.length) return null;
+  // Prefer the standard row, then any row that carries a projection.
+  const ordered = list.slice().sort((a, b) => ((b.isStandard ? 1 : 0) - (a.isStandard ? 1 : 0)) || ((b.totalProjection != null ? 1 : 0) - (a.totalProjection != null ? 1 : 0)));
+  const pick = (field, positive = true) => {
+    for (const r of ordered) {
+      const v = r[field];
+      if (v == null) continue;
+      if (positive && !(v > 0)) continue;
+      return v;
+    }
+    return null;
+  };
+  const std = ordered.find((r) => r.isStandard && r.line != null);
+  return {
+    stat: ordered[0].stat,
+    standardLine: std ? std.line : null,
+    totalProjection: pick("totalProjection"),
+    dvpProj: pick("dvpProj"),
+    oppDiff: pick("oppDiff", false),
+    avgProjected: pick("avgProjected"),
+    underdogLine: pick("underdogLine"),
+    avgLine: pick("avgLine"),
+    truePointLine: pick("truePointLine"),
+    minAvg: pick("minAvg"),
+  };
+}
+
+const CBB_LOG_STAT = {
+  "points": (g) => projNum(g.PTS),
+  "rebounds": (g) => projNum(g.REB),
+  "assists": (g) => projNum(g.AST),
+  "3-pt made": (g) => projNum(g["3sPM"]),
+  "steals": (g) => projNum(g.STL),
+  "blocked shots": (g) => projNum(g.BLK),
+  "turnovers": (g) => projNum(g.TOV),
+  "fantasy score": (g) => projNum(g.FP),
+  "pts+rebs": (g) => projNum(g.PTS) + projNum(g.REB),
+  "pts+asts": (g) => projNum(g.PTS) + projNum(g.AST),
+  "rebs+asts": (g) => projNum(g.REB) + projNum(g.AST),
+  "pts+rebs+asts": (g) => projNum(g.PTS) + projNum(g.REB) + projNum(g.AST),
+  "blks+stls": (g) => projNum(g.BLK) + projNum(g.STL),
+};
+
+function cbbSeasonAverage(player, stat) {
+  const map = state.cbbGameLogs;
+  if (!map) return null;
+  const fn = CBB_LOG_STAT[nbaProjStatKey(stat)];
+  if (!fn) return null;
+  let list = map.get(projNameKey(player)) || [];
+  if (!list.length) return null;
+  const teams = [...new Set(list.map((g) => g.TEAM))];
+  if (teams.length > 1) {
+    // Same name on two teams: use the team with the most recent game.
+    const dk = (g) => { const [m, d, y] = String(g["GAME DATE"] || "").split("/").map(Number); return (y || 0) * 10000 + (m || 0) * 100 + (d || 0); };
+    const latest = list.slice().sort((a, b) => dk(b) - dk(a))[0];
+    list = list.filter((g) => g.TEAM === latest.TEAM);
+  }
+  const vals = list
+    .filter((g) => projNum(g.MIN) == null || projNum(g.MIN) > 0)
+    .map((g) => { try { const v = fn(g); return v; } catch (_) { return null; } })
+    .filter((v) => v != null && Number.isFinite(v));
+  if (!vals.length) return null;
+  return { avg: projMean(vals), n: vals.length };
+}
+
+function renderCbbProjectionsChart(focus) {
+  const line = Number(displayLine(focus) ?? focus.line);
+  if (!Number.isFinite(line)) return `<div class="muted">No line on this bet.</div>`;
+  const sheetLoading = !state.cbbSheetProj && !state.cbbSheetProjFailed;
+  const logsLoading = !state.cbbGameLogs && !state.cbbGameLogsFailed;
+  const sheetRec = cbbSheetProjOf(focus.player, focus.stat);
+
+  // On the CBB sheet, rows without a real projection repeat the opponent DvP adjustment
+  // (Opp +/-) in the projection columns. Those are not projections, so drop them.
+  const oppDiff = sheetRec?.oppDiff ?? null;
+  const isOppEcho = (v) => v != null && oppDiff != null && oppDiff !== 0 && Math.abs(v - oppDiff) < 1e-6;
+  let totalProjection = sheetRec?.totalProjection ?? null;
+  if (isOppEcho(totalProjection)) totalProjection = null;
+  let dvpAdjusted = sheetRec?.dvpProj ?? null;
+  if (isOppEcho(dvpAdjusted)) dvpAdjusted = null;
+  const avgProjected = sheetRec?.avgProjected ?? null;
+  const seasonAvg = cbbSeasonAverage(focus.player, focus.stat);
+  const trueAvgLine = sheetRec?.truePointLine ?? sheetRec?.avgLine ?? null;
+  const underdogLine = sheetRec?.underdogLine ?? projUnderdogLine(focus);
+  const stdLine = sheetRec?.standardLine ?? null;
+
+  const bars = [
+    { label: "DVP Adj", value: dvpAdjusted, tip: `DvP Projection from the CBB PP sheet: ${projFmt(dvpAdjusted)}` },
+    { label: "Total Proj", value: totalProjection, tip: `Total Projection from the CBB PP sheet: ${projFmt(totalProjection)}` },
+    { label: "Avg Proj", value: avgProjected, tip: `Average Projected from the CBB PP sheet: ${projFmt(avgProjected)}` },
+    ...((avgProjected == null && seasonAvg) ? [{ label: "Season Avg", value: seasonAvg.avg, tip: `Season average from the CBB game logs over ${seasonAvg.n} game${seasonAvg.n === 1 ? "" : "s"}` }] : []),
+    ...((dvpAdjusted == null && avgProjected == null && !seasonAvg && trueAvgLine != null) ? [{ label: "True Avg", value: trueAvgLine, tip: `True Point Average Line from the CBB PP sheet: ${projFmt(trueAvgLine)}` }] : []),
+    { label: "UD Line", value: underdogLine, tip: `Underdog line: ${projFmt(underdogLine)}` },
+  ].filter((b) => b.value != null && Number.isFinite(Number(b.value)) && Number(b.value) > 0);
+
+  if (!bars.length) {
+    if (sheetLoading || logsLoading) return `<div class="muted">Loading CBB projections…</div>`;
+    return `<div class="muted">No projection data for ${escapeHtml(focus.player)} (${escapeHtml(focus.stat || "this stat")})</div>`.replace("</div>", ".</div>");
+  }
+
+  const metaBits = [
+    escapeHtml(sheetRec?.stat || focus.stat || ""),
+    stdLine != null ? projMetaBit("PP Std Line", stdLine.toFixed(1)) : "",
+    Math.abs((stdLine ?? line) - line) > 0.01 ? projMetaBit("Bet Line", line.toFixed(1)) : "",
+    totalProjection != null ? projMetaBit("Total Proj", Number(totalProjection).toFixed(1)) : "",
+    sheetRec?.minAvg != null ? projMetaBit("MIN Avg", Number(sheetRec.minAvg).toFixed(1)) : "",
+  ];
+  const footer = `Matched by player + stat type from the CBB PP sheet.${avgProjected == null && seasonAvg ? " Season Avg is the player's average in the CBB game logs." : ""} Green is above the line. Red is below it.`;
+  return projChartHtml(bars, line, metaBits, footer);
+}
+
+function renderSportProjectionsPane(focus) {
+  const sport = sportOf(focus);
+  if (sport === "NBA") return renderProjectionsChart(focus) + onOffHtml(focus);
+  if (sport === "NFL") return renderNflProjectionsChart(focus);
+  if (sport === "CBB") return renderCbbProjectionsChart(focus);
+  return `<div class="muted">Projections are available for NBA, NFL and CBB only.</div>`;
+}
+
+function ensureProjTabData(focus) {
+  const sport = sportOf(focus);
+  if (sport === "NFL") loadNflSnapFeed();
+  if (sport === "CBB") {
+    loadCbbSheetProj();
+    loadCbbGameLogs();
+  }
+}
+
 function renderSplitChart(focus, recs, mode) {
   recs = orderedLogs(recs);
   if (!recs.length || !focus?.stat) return "";
@@ -9994,7 +10490,7 @@ function openPlayerPopup(player, eventId, market, side, line, book, opts) {
     })()}
     </div>
     <div class="pop-pane" data-pop-pane="projections" hidden>
-    ${sportOf(focus) === "NBA" ? renderProjectionsChart(focus) + onOffHtml(focus) : `<div class="muted">Projections are available for NBA only.</div>`}
+    ${renderSportProjectionsPane(focus)}
     </div>
     <div class="pop-pane" data-pop-pane="lines" hidden>
     ${newsBlock}
@@ -10081,6 +10577,7 @@ function openPlayerPopup(player, eventId, market, side, line, book, opts) {
     </div>
   `;
   $("popup").hidden = false;
+  ensureProjTabData(focus);
   $("popupClose").onclick = closePopup;
   const slipBtn = $("popupSlip");
   if (slipBtn) slipBtn.onclick = () => addToSlip(focus);
