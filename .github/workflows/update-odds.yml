@@ -8,6 +8,12 @@ on:
 permissions:
   contents: write
 
+# One refresh at a time: a run started while another is going waits instead of
+# racing it to push (that race caused "rejected (fetch first)" failures).
+concurrency:
+  group: update-odds
+  cancel-in-progress: false
+
 jobs:
   update:
     runs-on: ubuntu-latest
@@ -41,5 +47,12 @@ jobs:
             echo "No data changes"
           else
             git commit -m "chore: refresh NFL props from sheet $(date -u +%Y-%m-%dT%H:%MZ)"
+            # If something else pushed first, rebase onto it (keeping this run's
+            # newer data on conflicts) and try again.
+            for i in 1 2 3; do
+              if git push; then exit 0; fi
+              echo "Push rejected, rebasing onto latest main (attempt $i)"
+              git pull --rebase -X theirs origin main
+            done
             git push
           fi
