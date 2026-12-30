@@ -2599,6 +2599,42 @@ async function loadCbbSheetProj() {
   return state.cbbSheetProj;
 }
 
+// ----- CBB: minutes-based projections computed from the CBB game logs -----
+// The CBB PP sheet's projection columns are not trusted (Average Projected is always 0,
+// DVP Adjusted is Opp +/-, and some rows repeat Opp +/-). The sheet is only used for
+// PP Std Line, Underdog Line and the True Point fallback.
+
+const CBB_MIN_FEED_URL = "https://raw.githubusercontent.com/925Sports/925Sports-cbb-dfs-data/main/projections_feed.json";
+const CBB_ODDS_URL = "https://raw.githubusercontent.com/925Sports/925Sports-cbb-dfs-data/main/cbb_odds.csv";
+
+// Name key that keeps suffixes, so "John Mobley" and "John Mobley Jr." stay different players.
+function cbbExactKey(name) {
+  return normName(name).replace(/\s+/g, "");
+}
+
+function cbbDateKey(s) {
+  const m = String(s || "").trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+  if (m) return Number(m[3]) * 10000 + Number(m[1]) * 100 + Number(m[2]);
+  const d = parseWhen(s);
+  if (!d) return null;
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: TZ, year: "numeric", month: "numeric", day: "numeric" }).formatToParts(d);
+  const get = (t) => Number(parts.find((p) => p.type === t)?.value);
+  return get("year") * 10000 + get("month") * 100 + get("day");
+}
+
+function cbbLogDateKey(g) {
+  const [m, d, y] = String(g["GAME DATE"] || "").split("/").map(Number);
+  return (y || 0) * 10000 + (m || 0) * 100 + (d || 0);
+}
+
+function cbbOpponentOf(g) {
+  const parts = String(g["MATCH UP"] || "").split(/\s+/).filter(Boolean);
+  if (parts.length !== 3) return "";
+  if (parts[0] === g.TEAM) return parts[2];
+  if (parts[2] === g.TEAM) return parts[0];
+  return "";
+}
+
 async function loadCbbGameLogs() {
   if (state.cbbGameLogs || state.cbbGameLogsLoading) return state.cbbGameLogs || null;
   state.cbbGameLogsLoading = true;
@@ -2606,22 +2642,172 @@ async function loadCbbGameLogs() {
     const res = await fetch(CBB_GAME_LOG_URL, { cache: "no-cache" });
     if (!res.ok) throw new Error(String(res.status));
     const rows = parseCsvRows(await res.text());
-    const map = new Map();
+    const exact = new Map();
+    const base = new Map();
+    const byTeamGame = new Map();
     rows.forEach((r) => {
-      const k = projNameKey(r.PLAYER);
-      if (!k) return;
-      const list = map.get(k) || [];
-      list.push(r);
-      map.set(k, list);
+      const e = cbbExactKey(r.PLAYER);
+      if (e) {
+        const l = exact.get(e) || [];
+        l.push(r);
+        exact.set(e, l);
+      }
+      const b = projNameKey(r.PLAYER);
+      if (b) {
+        const l = base.get(b) || [];
+        l.push(r);
+        base.set(b, l);
+      }
+      const tg = [r.TEAM, r["GAME DATE"], r["MATCH UP"]].join("|");
+      const l = byTeamGame.get(tg) || [];
+      l.push(r);
+      byTeamGame.set(tg, l);
     });
-    state.cbbGameLogs = map;
+    state.cbbGameLogs = { exact, base, byTeamGame, rows: rows.length };
+    state.cbbDvpCache = new Map();
   } catch (_) {
-    state.cbbGameLogs = state.cbbGameLogs || new Map();
+    state.cbbGameLogs = state.cbbGameLogs || { exact: new Map(), base: new Map(), byTeamGame: new Map(), rows: 0 };
     state.cbbGameLogsFailed = true;
   }
   state.cbbGameLogsLoading = false;
   refreshNbaViews();
   return state.cbbGameLogs;
+}
+
+async function loadCbbMinutesFeed() {
+  if (state.cbbMinFeed || state.cbbMinFeedLoading) return state.cbbMinFeed || null;
+  state.cbbMinFeedLoading = true;
+  try {
+    const res = await fetch(CBB_MIN_FEED_URL, { cache: "no-cache" });
+    if (!res.ok) throw new Error(String(res.status));
+    const data = await res.json();
+    const exact = new Map();
+    const base = new Map();
+    Object.values(data?.players || {}).forEach((p) => {
+      if (!p?.name) return;
+      const rec = {
+        name: p.name,
+        team: String(p.team_espn || p.team || "").toUpperCase(),
+        opp: String(p.opponent || "").toUpperCase(),
+        date: String(p.slate_date || ""),
+        minutes: projNum(p.minutes),
+        source: String(p.minutes_source || p.source || ""),
+        status: String(p.status || ""),
+      };
+      const e = cbbExactKey(p.name);
+      exact.set(e, [...(exact.get(e) || []), rec]);
+      const b = projNameKey(p.name);
+      base.set(b, [...(base.get(b) || []), rec]);
+    });
+    state.cbbMinFeed = { exact, base };
+  } catch (_) {
+    state.cbbMinFeed = state.cbbMinFeed || { exact: new Map(), base: new Map() };
+    state.cbbMinFeedFailed = true;
+  }
+  state.cbbMinFeedLoading = false;
+  refreshNbaViews();
+  return state.cbbMinFeed;
+}
+
+async function loadCbbOddsTeams() {
+  if (state.cbbOddsTeams || state.cbbOddsTeamsLoading) return state.cbbOddsTeams || null;
+  state.cbbOddsTeamsLoading = true;
+  try {
+    const res = await fetch(CBB_ODDS_URL, { cache: "no-cache" });
+    if (!res.ok) throw new Error(String(res.status));
+    state.cbbOddsTeams = parseCsvRows(await res.text()).map((r) => ({
+      home: String(r.home_team || ""),
+      away: String(r.away_team || ""),
+      homeAbbr: String(r.home_abbr || "").toUpperCase(),
+      awayAbbr: String(r.away_abbr || "").toUpperCase(),
+      time: String(r.commence_time || ""),
+    }));
+  } catch (_) {
+    state.cbbOddsTeams = state.cbbOddsTeams || [];
+    state.cbbOddsTeamsFailed = true;
+  }
+  state.cbbOddsTeamsLoading = false;
+  refreshNbaViews();
+  return state.cbbOddsTeams;
+}
+
+// Upcoming game for a CBB prop: full team names + tip time from the odds file when it matches.
+function cbbGameOf(focus) {
+  const list = state.cbbOddsTeams || [];
+  const home = String(focus.home_team || String(focus.game || "").split("@")[1] || "").trim().toLowerCase();
+  const away = String(focus.away_team || String(focus.game || "").split("@")[0] || "").trim().toLowerCase();
+  if (!home || !away) return null;
+  // Prop rows use short names ("GA Tech", "Ohio St", "UNC", "Va Tech", "ECU", "Colorado St").
+  const alias = { "ga tech": "georgia tech", "ohio st": "ohio state", "unc": "north carolina", "va tech": "virginia tech", "ecu": "east carolina", "colorado st": "colorado state" };
+  const norm = (x) => String(x || "").toLowerCase().replace(/[.'’]/g, "").replace(/\s+/g, " ").trim();
+  const starts = (full, short) => {
+    const f = norm(full);
+    let sh = norm(short);
+    sh = alias[sh] || sh;
+    if (f === sh || f.startsWith(sh + " ")) return true;
+    const expanded = sh.replace(/st/g, "state");
+    return f === expanded || f.startsWith(expanded + " ");
+  };
+  const hits = list.filter((g) => starts(g.home, home) && starts(g.away, away));
+  if (!hits.length) return null;
+  const day = cbbDateKey(focus.commence_time);
+  const sameDay = day ? hits.filter((g) => cbbDateKey(g.time) === day) : [];
+  return sameDay[0] || hits[hits.length - 1];
+}
+
+// Game-log rows for this player. Exact name first (suffix kept), then a suffix-insensitive
+// match only if it points to one player. Multiple teams: keep the team in this game.
+function cbbPlayerLogs(focus) {
+  const logs = state.cbbGameLogs;
+  if (!logs) return [];
+  const game0 = cbbGameOf(focus);
+  const gameTeams = game0 ? [game0.homeAbbr, game0.awayAbbr] : [];
+  const idOf = (g) => cbbExactKey(g.PLAYER) + "|" + g.TEAM;
+  let list = logs.exact.get(cbbExactKey(focus.player)) || [];
+  // An exact name can be a different player (logs have "John Mobley" at BBU and
+  // "John Mobley Jr." at OSU). If that player is not in this game, use the suffix variant who is.
+  if (list.length && gameTeams.length && !list.some((g) => gameTeams.includes(g.TEAM))) {
+    const inGame = (logs.base.get(projNameKey(focus.player)) || []).filter((g) => gameTeams.includes(g.TEAM));
+    if (new Set(inGame.map(idOf)).size === 1) list = inGame;
+  }
+  if (!list.length) {
+    const cand = logs.base.get(projNameKey(focus.player)) || [];
+    const ids = new Set(cand.map(idOf));
+    if (ids.size === 1) list = cand;
+    else if (ids.size > 1) {
+      const inGame = cand.filter((g) => gameTeams.includes(g.TEAM));
+      if (new Set(inGame.map(idOf)).size === 1) list = inGame;
+    }
+  }
+  const teams = [...new Set(list.map((g) => g.TEAM))];
+  if (teams.length > 1) {
+    const game = cbbGameOf(focus);
+    const hit = game ? teams.find((t) => t === game.homeAbbr || t === game.awayAbbr) : null;
+    if (hit) list = list.filter((g) => g.TEAM === hit);
+    else {
+      const latest = list.slice().sort((a, b) => cbbLogDateKey(b) - cbbLogDateKey(a))[0];
+      list = list.filter((g) => g.TEAM === latest.TEAM);
+    }
+  }
+  return list.slice().sort((a, b) => cbbLogDateKey(a) - cbbLogDateKey(b)).filter((g) => (projNum(g.MIN) || 0) > 0);
+}
+
+function cbbFeedOf(focus, team) {
+  const feed = state.cbbMinFeed;
+  if (!feed) return null;
+  let list = feed.exact.get(cbbExactKey(focus.player)) || [];
+  if (!list.length) {
+    const cand = feed.base.get(projNameKey(focus.player)) || [];
+    const ids = new Set(cand.map((p) => cbbExactKey(p.name) + "|" + p.team));
+    if (ids.size === 1) list = cand;
+  }
+  if (!list.length) return null;
+  if (team) {
+    const hit = list.find((p) => p.team === team);
+    if (hit) return hit;
+    if (list.length > 1) return null;
+  }
+  return list.length === 1 ? list[0] : null;
 }
 
 function cbbSheetProjOf(player, stat) {
@@ -2655,88 +2841,195 @@ function cbbSheetProjOf(player, stat) {
   };
 }
 
-const CBB_LOG_STAT = {
-  "points": (g) => projNum(g.PTS),
-  "rebounds": (g) => projNum(g.REB),
-  "assists": (g) => projNum(g.AST),
-  "3-pt made": (g) => projNum(g["3sPM"]),
-  "steals": (g) => projNum(g.STL),
-  "blocked shots": (g) => projNum(g.BLK),
-  "turnovers": (g) => projNum(g.TOV),
-  "fantasy score": (g) => projNum(g.FP),
-  "pts+rebs": (g) => projNum(g.PTS) + projNum(g.REB),
-  "pts+asts": (g) => projNum(g.PTS) + projNum(g.AST),
-  "rebs+asts": (g) => projNum(g.REB) + projNum(g.AST),
-  "pts+rebs+asts": (g) => projNum(g.PTS) + projNum(g.REB) + projNum(g.AST),
-  "blks+stls": (g) => projNum(g.BLK) + projNum(g.STL),
+const CBB_LOG_PARTS = {
+  "points": ["PTS"],
+  "rebounds": ["REB"],
+  "assists": ["AST"],
+  "3-pt made": ["3sPM"],
+  "steals": ["STL"],
+  "blocked shots": ["BLK"],
+  "turnovers": ["TOV"],
+  "fantasy score": ["FP"],
+  "pts+rebs": ["PTS", "REB"],
+  "pts+asts": ["PTS", "AST"],
+  "rebs+asts": ["REB", "AST"],
+  "pts+rebs+asts": ["PTS", "REB", "AST"],
+  "blks+stls": ["BLK", "STL"],
 };
 
-function cbbSeasonAverage(player, stat) {
-  const map = state.cbbGameLogs;
-  if (!map) return null;
-  const fn = CBB_LOG_STAT[nbaProjStatKey(stat)];
-  if (!fn) return null;
-  let list = map.get(projNameKey(player)) || [];
-  if (!list.length) return null;
-  const teams = [...new Set(list.map((g) => g.TEAM))];
-  if (teams.length > 1) {
-    // Same name on two teams: use the team with the most recent game.
-    const dk = (g) => { const [m, d, y] = String(g["GAME DATE"] || "").split("/").map(Number); return (y || 0) * 10000 + (m || 0) * 100 + (d || 0); };
-    const latest = list.slice().sort((a, b) => dk(b) - dk(a))[0];
-    list = list.filter((g) => g.TEAM === latest.TEAM);
+function cbbStatKey(stat) {
+  const k = nbaProjStatKey(stat);
+  return CBB_LOG_PARTS[k] ? k : "";
+}
+
+function cbbStatValue(g, key) {
+  const parts = CBB_LOG_PARTS[key];
+  if (!parts) return null;
+  let sum = 0;
+  for (const p of parts) {
+    const v = projNum(g[p]);
+    if (v == null) return null;
+    sum += v;
   }
-  const vals = list
-    .filter((g) => projNum(g.MIN) == null || projNum(g.MIN) > 0)
-    .map((g) => { try { const v = fn(g); return v; } catch (_) { return null; } })
-    .filter((v) => v != null && Number.isFinite(v));
-  if (!vals.length) return null;
-  return { avg: projMean(vals), n: vals.length };
+  return sum;
+}
+
+// Opponent defense factor: what the opponent allows per game to the player's position (G or F)
+// for this stat, divided by the league average allowed per game to that position.
+// Shrunk toward 1.0 by games / (games + 5), then capped to 0.80 - 1.20.
+function cbbDvpFactor(opp, pos, statKey) {
+  const logs = state.cbbGameLogs;
+  if (!logs || !opp || !statKey) return null;
+  const cacheKey = statKey + "|" + (pos || "ALL");
+  state.cbbDvpCache = state.cbbDvpCache || new Map();
+  let table = state.cbbDvpCache.get(cacheKey);
+  if (!table) {
+    const byDef = new Map();
+    logs.byTeamGame.forEach((players) => {
+      const def = cbbOpponentOf(players[0]);
+      if (!def) return;
+      let sum = 0;
+      players.forEach((g) => {
+        if (pos && String(g.POS || "").toUpperCase() !== pos) return;
+        const v = cbbStatValue(g, statKey);
+        if (v == null) return;
+        sum += v;
+      });
+      const rec = byDef.get(def) || { total: 0, games: 0 };
+      rec.total += sum;
+      rec.games += 1;
+      byDef.set(def, rec);
+    });
+    const avgs = [...byDef.entries()].map(([t, r]) => ({ team: t, avg: r.games ? r.total / r.games : null, games: r.games })).filter((x) => x.avg != null);
+    table = { byTeam: new Map(avgs.map((x) => [x.team, x])), league: projMean(avgs.map((x) => x.avg)) };
+    state.cbbDvpCache.set(cacheKey, table);
+  }
+  const hit = table.byTeam.get(opp);
+  if (!hit || !(table.league > 0)) return null;
+  const raw = hit.avg / table.league;
+  const weight = hit.games / (hit.games + 5);
+  const shrunk = 1 + (raw - 1) * weight;
+  const factor = Math.max(0.8, Math.min(1.2, shrunk));
+  const rank = [...table.byTeam.values()].sort((a, b) => b.avg - a.avg).findIndex((x) => x.team === opp) + 1;
+  return { opp, pos, raw, factor, allowed: hit.avg, league: table.league, games: hit.games, rank, of: table.byTeam.size };
 }
 
 function renderCbbProjectionsChart(focus) {
   const line = Number(displayLine(focus) ?? focus.line);
-  if (!Number.isFinite(line)) return `<div class="muted">No line on this bet.</div>`;
-  const sheetLoading = !state.cbbSheetProj && !state.cbbSheetProjFailed;
-  const logsLoading = !state.cbbGameLogs && !state.cbbGameLogsFailed;
+  if (!Number.isFinite(line)) return '<div class="muted">No line on this bet.</div>';
+  const statKey = cbbStatKey(focus.stat);
+  if (!statKey) {
+    return '<div class="muted">No projection data for ' + escapeHtml(focus.stat || "this stat") + '. CBB projections cover the stats in the CBB game logs.</div>';
+  }
+  const loading = (!state.cbbGameLogs && !state.cbbGameLogsFailed) || (!state.cbbMinFeed && !state.cbbMinFeedFailed);
+  const logs = cbbPlayerLogs(focus);
+  const team = logs.length ? logs[0].TEAM : "";
+  const pos = logs.length ? String(logs[logs.length - 1].POS || "").toUpperCase() : "";
+  const vals = logs.map((g) => cbbStatValue(g, statKey)).filter((v) => v != null);
+  const mins = logs.map((g) => projNum(g.MIN)).filter((v) => v != null && v > 0);
+  const seasonAvg = projMean(vals);
+  const l5 = vals.slice(-5);
+  const l5Avg = l5.length ? projMean(l5) : null;
+  const avgMin = projMean(mins);
+  const minTotal = mins.reduce((a, b) => a + b, 0);
+  const statTotal = vals.reduce((a, b) => a + b, 0);
+  const perMin = minTotal > 0 && vals.length === logs.length ? statTotal / minTotal : null;
+
+  const feed = cbbFeedOf(focus, team);
+  const game = cbbGameOf(focus);
+  const gameDay = game ? parseWhen(game.time) : parseWhen(focus.commence_time);
+  const feedDay = feed?.date ? feed.date : "";
+  const gameDayIso = gameDay ? new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(gameDay) : "";
+  const feedSameDay = !feedDay || !gameDayIso || feedDay === gameDayIso;
+  let projMin = null;
+  let projMinSrc = "";
+  const feedMin = feed && feedSameDay && feed.minutes != null && feed.minutes > 0 ? feed.minutes : null;
+  // A feed value far below the player's own minutes (e.g. 3.0 vs a 28.9 season average) is not usable.
+  const feedSuspect = feedMin != null && avgMin != null && avgMin >= 10 && feedMin < 0.4 * avgMin;
+  if (feedMin != null && !feedSuspect) {
+    projMin = feedMin;
+    projMinSrc = "DFS projections feed";
+  } else {
+    const l5m = mins.slice(-5);
+    if (l5m.length) {
+      projMin = projMean(l5m);
+      projMinSrc = "last " + l5m.length + " games average (" + (feedSuspect ? "feed projection of " + projFmt(feedMin) + " min is far below his average" : "no feed projection") + ")";
+    }
+  }
+  const minutesProj = perMin != null && projMin != null ? perMin * projMin : null;
+
+  let opp = "";
+  if (team && game) opp = team === game.homeAbbr ? game.awayAbbr : (team === game.awayAbbr ? game.homeAbbr : "");
+  if (!opp && feed && feedSameDay && feed.opp) {
+    const dk = { SHU: "HALL", DPU: "DEP", GU: "GTWN", UL: "LOU", STJN: "SJU" };
+    opp = dk[feed.opp] || feed.opp;
+    if (feed.team && team && feed.team !== team) opp = "";
+  }
+  const dvp = minutesProj != null && opp ? cbbDvpFactor(opp, ["G", "F"].includes(pos) ? pos : "", statKey) : null;
+  const dvpAdj = minutesProj != null && dvp ? minutesProj * dvp.factor : null;
+
   const sheetRec = cbbSheetProjOf(focus.player, focus.stat);
-
-  // On the CBB sheet, rows without a real projection repeat the opponent DvP adjustment
-  // (Opp +/-) in the projection columns. Those are not projections, so drop them.
-  const oppDiff = sheetRec?.oppDiff ?? null;
-  const isOppEcho = (v) => v != null && oppDiff != null && oppDiff !== 0 && Math.abs(v - oppDiff) < 1e-6;
-  let totalProjection = sheetRec?.totalProjection ?? null;
-  if (isOppEcho(totalProjection)) totalProjection = null;
-  let dvpAdjusted = sheetRec?.dvpProj ?? null;
-  if (isOppEcho(dvpAdjusted)) dvpAdjusted = null;
-  const avgProjected = sheetRec?.avgProjected ?? null;
-  const seasonAvg = cbbSeasonAverage(focus.player, focus.stat);
-  const trueAvgLine = sheetRec?.truePointLine ?? sheetRec?.avgLine ?? null;
-  const underdogLine = sheetRec?.underdogLine ?? projUnderdogLine(focus);
   const stdLine = sheetRec?.standardLine ?? null;
+  const underdogLine = sheetRec?.underdogLine ?? projUnderdogLine(focus);
+  const trueAvgLine = sheetRec?.truePointLine ?? sheetRec?.avgLine ?? projFirstField(focus, (r) => projPos(r.true_point));
 
+  const perMinTxt = perMin != null ? perMin.toFixed(3) + " " + focus.stat + " per minute over " + logs.length + " game" + (logs.length === 1 ? "" : "s") + " (" + statTotal + " in " + minTotal + " min)" : "";
   const bars = [
-    { label: "DVP Adj", value: dvpAdjusted, tip: `DvP Projection from the CBB PP sheet: ${projFmt(dvpAdjusted)}` },
-    { label: "Total Proj", value: totalProjection, tip: `Total Projection from the CBB PP sheet: ${projFmt(totalProjection)}` },
-    { label: "Avg Proj", value: avgProjected, tip: `Average Projected from the CBB PP sheet: ${projFmt(avgProjected)}` },
-    ...((avgProjected == null && seasonAvg) ? [{ label: "Season Avg", value: seasonAvg.avg, tip: `Season average from the CBB game logs over ${seasonAvg.n} game${seasonAvg.n === 1 ? "" : "s"}` }] : []),
-    ...((dvpAdjusted == null && avgProjected == null && !seasonAvg && trueAvgLine != null) ? [{ label: "True Avg", value: trueAvgLine, tip: `True Point Average Line from the CBB PP sheet: ${projFmt(trueAvgLine)}` }] : []),
-    { label: "UD Line", value: underdogLine, tip: `Underdog line: ${projFmt(underdogLine)}` },
-  ].filter((b) => b.value != null && Number.isFinite(Number(b.value)) && Number(b.value) > 0);
+    { label: "DVP Adj", value: dvpAdj, tip: dvp ? "DVP Adj: Minutes Proj " + projFmt(minutesProj) + " × " + dvp.opp + " factor " + dvp.factor.toFixed(2) + " (raw " + dvp.raw.toFixed(2) + ", " + dvp.games + " games, shrunk toward 1.0, capped 0.80-1.20). " + dvp.opp + " allows " + dvp.allowed.toFixed(1) + " " + focus.stat + " per game to " + (dvp.pos || "all") + " players, league avg " + dvp.league.toFixed(1) + "; rank " + dvp.rank + " of " + dvp.of + ", 1 allows the most." : "" },
+    { label: "Minutes Proj", value: minutesProj, tip: "Minutes Proj: " + perMinTxt + " × " + projFmt(projMin) + " projected minutes (" + projMinSrc + ")" },
+    { label: "Season Avg", value: seasonAvg, tip: "Season average " + focus.stat + " over " + vals.length + " game" + (vals.length === 1 ? "" : "s") + " in the CBB game logs" },
+    { label: "L5 Avg", value: l5Avg, tip: "Average " + focus.stat + " over the last " + l5.length + " game" + (l5.length === 1 ? "" : "s") + " in the CBB game logs" },
+    ...((seasonAvg == null && l5Avg == null && trueAvgLine != null) ? [{ label: "True Avg", value: trueAvgLine, tip: "True Point Average Line from the CBB PP sheet: " + projFmt(trueAvgLine) }] : []),
+    { label: "UD Line", value: underdogLine, tip: "Underdog line: " + projFmt(underdogLine) },
+  ].filter((b) => b.value != null && Number.isFinite(Number(b.value)) && Number(b.value) >= 0);
 
-  if (!bars.length) {
-    if (sheetLoading || logsLoading) return `<div class="muted">Loading CBB projections…</div>`;
-    return `<div class="muted">No projection data for ${escapeHtml(focus.player)} (${escapeHtml(focus.stat || "this stat")})</div>`.replace("</div>", ".</div>");
+  const hasModel = bars.some((b) => ["DVP Adj", "Minutes Proj", "Season Avg", "L5 Avg"].includes(b.label));
+  if (!hasModel) {
+    if (loading) return '<div class="muted">Loading CBB projections…</div>';
+    return '<div class="muted">No projection data for ' + escapeHtml(focus.player) + " (" + escapeHtml(focus.stat || "this stat") + ").</div>";
   }
 
   const metaBits = [
-    escapeHtml(sheetRec?.stat || focus.stat || ""),
+    escapeHtml(focus.stat || ""),
+    projMin != null ? projMetaBit(projMinSrc.startsWith("last") ? "Proj min (L" + Math.min(5, mins.length) + " avg)" : "Proj min", projFmt(projMin)) : "",
+    avgMin != null ? projMetaBit("Avg min", projFmt(avgMin)) : "",
+    perMin != null ? projMetaBit("Per min", perMin.toFixed(2)) : "",
+    dvp ? projMetaBit("DvP " + escapeHtml(dvp.opp), "×" + dvp.factor.toFixed(2)) : "",
     stdLine != null ? projMetaBit("PP Std Line", stdLine.toFixed(1)) : "",
-    Math.abs((stdLine ?? line) - line) > 0.01 ? projMetaBit("Bet Line", line.toFixed(1)) : "",
-    totalProjection != null ? projMetaBit("Total Proj", Number(totalProjection).toFixed(1)) : "",
-    sheetRec?.minAvg != null ? projMetaBit("MIN Avg", Number(sheetRec.minAvg).toFixed(1)) : "",
+    projMetaBit("Bet Line", line.toFixed(1)),
   ];
-  const footer = `Matched by player + stat type from the CBB PP sheet.${avgProjected == null && seasonAvg ? " Season Avg is the player's average in the CBB game logs." : ""} Green is above the line. Red is below it.`;
-  return projChartHtml(bars, line, metaBits, footer);
+  const notes = [
+    "Minutes Proj = season stat per minute × projected minutes" + (projMinSrc.startsWith("last") ? " (" + "projected minutes = average minutes over the last games, " + (feedSuspect ? "the DFS feed projection of " + projFmt(feedMin) + " min is far below his average" : "no DFS projection found") + ")." : " (projected minutes from the CBB DFS projections feed)."),
+    dvp ? "DVP Adj = Minutes Proj × " + dvp.opp + "'s factor: what " + dvp.opp + " allows per game to " + (dvp.pos || "all") + " players for this stat ÷ the league average, pulled toward 1.0 for small samples and kept between 0.80 and 1.20." : "",
+    "Season Avg and L5 Avg come from the CBB game logs.",
+    "Green is above the line. Red is below it.",
+  ].filter(Boolean).join(" ");
+  return projChartHtml(bars, line, metaBits, notes);
+}
+
+// CBB popup header time. Some CBB rows carry a date only ("12/30/2026"), which parses as
+// midnight and showed "12:00 AM CT". Use a real tip time from another row of the same game
+// or from the CBB odds file; otherwise show the date without a time.
+function cbbHasClock(t) {
+  const s = String(t || "").trim();
+  return /T\d{2}:\d{2}/.test(s) || /\d{1,2}:\d{2}/.test(s);
+}
+
+function cbbPopupWhen(focus) {
+  const t = focus?.commence_time || "";
+  if (cbbHasClock(t)) return fmtWhen(t);
+  const game = String(focus?.game || "");
+  const home = String(focus?.home_team || "");
+  const away = String(focus?.away_team || "");
+  const sameGame = (r) => (game && r.game === game) || (home && away && r.home_team === home && r.away_team === away);
+  const sib = (state.data?.props || []).find((r) => sportOf(r) === "CBB" && cbbHasClock(r.commence_time) && (sameGame(r) || r.player === focus.player));
+  if (sib) return fmtWhen(sib.commence_time);
+  const odds = typeof cbbGameOf === "function" ? cbbGameOf(focus) : null;
+  if (odds && cbbHasClock(odds.time)) return fmtWhen(odds.time);
+  const day = cbbDateKey(t);
+  if (!day) return "";
+  const d = new Date(Date.UTC(Math.floor(day / 10000), Math.floor(day / 100) % 100 - 1, day % 100, 12));
+  return d.toLocaleDateString("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" });
 }
 
 function renderSportProjectionsPane(focus) {
@@ -2753,6 +3046,8 @@ function ensureProjTabData(focus) {
   if (sport === "CBB") {
     loadCbbSheetProj();
     loadCbbGameLogs();
+    loadCbbMinutesFeed();
+    loadCbbOddsTeams();
   }
 }
 
@@ -10390,7 +10685,7 @@ function openPlayerPopup(player, eventId, market, side, line, book, opts) {
     <div class="popup-top">
       <div class="popup-id">
         <div class="popup-name">${headshotTag(focus.headshot)} <span>${escapeHtml(focus.player)}</span>${posTag(focus)}${liveInj ? injPill(liveInj) : ""}</div>
-        <div class="popup-sub"><span class="sport-tag ${escapeHtml(String(focus.sport || "").toLowerCase())}">${escapeHtml(focus.sport || "")}</span>${escapeHtml(matchup(focus))} · ${escapeHtml(fmtWhen(focus.commence_time))}${scriptLine(focus) ? ` · ${escapeHtml(scriptLine(focus))}` : ""}</div>
+        <div class="popup-sub"><span class="sport-tag ${escapeHtml(String(focus.sport || "").toLowerCase())}">${escapeHtml(focus.sport || "")}</span>${escapeHtml(matchup(focus))} · ${escapeHtml(sportOf(focus) === "CBB" ? cbbPopupWhen(focus) : fmtWhen(focus.commence_time))}${scriptLine(focus) ? ` · ${escapeHtml(scriptLine(focus))}` : ""}</div>
       </div>
       <div class="popup-top-actions">
         ${state.popupList && state.popupList.length > 1 && state.popupIdx >= 0 ? `<div class="popup-nav" aria-label="Navigate players"><button type="button" class="popup-nav-btn" id="popupPrev" ${state.popupIdx <= 0 ? "disabled" : ""} aria-label="Previous player" title="Previous player (←)">‹</button><span class="popup-nav-pos">${state.popupIdx + 1} / ${state.popupList.length}</span><button type="button" class="popup-nav-btn" id="popupNext" ${state.popupIdx >= state.popupList.length - 1 ? "disabled" : ""} aria-label="Next player" title="Next player (→)">›</button></div>` : ""}
