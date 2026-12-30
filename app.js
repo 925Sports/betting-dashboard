@@ -10,6 +10,7 @@ const DATA_URLS = {
 };
 const INTEL_URL = "./data/nfl-intel.json";
 const NBA_INTEL_URL = "./data/nba-intel.json";
+const NBA_LINKS_URL = "https://raw.githubusercontent.com/925Sports/odds-pipeline/main/data/nba_links.json";
 const SPORT_LABEL = { nfl: "NFL", cfb: "CFB", mlb: "MLB", soccer: "SOCCER", wnba: "WNBA", nba: "NBA", cbb: "CBB", nhl: "NHL" };
 
 const BOOKS = [
@@ -153,6 +154,8 @@ const state = {
   kellyMode: ["quarter", "half", "unit"].includes(localStorage.getItem("ev_kelly_mode")) ? localStorage.getItem("ev_kelly_mode") : "quarter",
   popupList: [],
   popupIdx: -1,
+  nbaLinks: null,
+  bookState: localStorage.getItem("ev_book_state") || "",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -3961,7 +3964,8 @@ function bookCell(row, key) {
   const vol = key === "kalshi" && src.vol_pct != null
     ? `<div class="line-note">${src.vol_pct}% vol${src.dollar ? ` · ${moneyShort(src.dollar)}` : ""}</div>`
     : "";
-  return `<td class="price">${american(src.price)}${note}${vol}</td>`;
+  const betMini = bookBetBtnHtml(row, key, { line: offerLine, mini: true });
+  return `<td class="price">${american(src.price)}${note}${vol}${betMini ? `<div>${betMini}</div>` : ""}</td>`;
 }
 
 function fillWhen(all) {
@@ -4113,7 +4117,8 @@ function bestCell(row) {
   const key = canonBook(b.book);
   const meta = BOOK_BY_KEY[key];
   const mark = meta ? bookMark(meta, "sm") : `<span class="muted">${escapeHtml(key)}</span>`;
-  return `<td class="price">${mark} ${american(b.price)}</td>`;
+  const betBtn = bookBetBtnHtml(row, key, { line: b.line });
+  return `<td class="price"><div>${mark} ${american(b.price)}</div>${betBtn ? `<div>${betBtn}</div>` : ""}</td>`;
 }
 
 function spreadCell(row) {
@@ -4485,6 +4490,285 @@ function ppSlipLink(row) {
   return href || "https://app.prizepicks.com/";
 }
 
+/* ---- Sportsbook Deep Links (The Odds API includeLinks) ---- */
+const STAT_TO_ODDS_MARKET = {
+  "points": "player_points",
+  "points q1": "player_points_q1",
+  "1q points": "player_points_q1",
+  "rebounds": "player_rebounds",
+  "rebounds q1": "player_rebounds_q1",
+  "1q rebounds": "player_rebounds_q1",
+  "assists": "player_assists",
+  "assists q1": "player_assists_q1",
+  "3 pt made": "player_threes",
+  "3 pointers made": "player_threes",
+  "blocks": "player_blocks",
+  "steals": "player_steals",
+  "stocks": "player_blocks_steals",
+  "blks stls": "player_blocks_steals",
+  "turnovers": "player_turnovers",
+  "pts rebs asts": "player_points_rebounds_assists",
+  "pts rebs": "player_points_rebounds",
+  "points rebounds": "player_points_rebounds",
+  "pts asts": "player_points_assists",
+  "points assists": "player_points_assists",
+  "rebs asts": "player_rebounds_assists",
+  "rebounds assists": "player_rebounds_assists",
+  "field goals": "player_field_goals",
+  "frees made": "player_frees_made",
+  "free throws made": "player_frees_made",
+  "frees attempts": "player_frees_attempts",
+  "free throws attempted": "player_frees_attempts",
+  "double double": "player_double_double",
+  "triple double": "player_triple_double",
+};
+
+let nbaLinksPromise = null;
+function loadNbaLinks(force) {
+  if (nbaLinksPromise && !force) return nbaLinksPromise;
+  const bust = force ? `?t=${Date.now()}` : `?t=${Math.floor(Date.now() / 60000)}`;
+  nbaLinksPromise = fetch(NBA_LINKS_URL + bust, { cache: "no-cache" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((doc) => {
+      if (doc && doc.events) {
+        state.nbaLinks = doc;
+        state._nbaLinkEvIdx = null;
+        if (state.data) {
+          if (state.section === "bets") renderBets();
+          else if (state.section === "slip") renderSlip();
+          else render();
+        }
+      }
+      return doc;
+    })
+    .catch(() => null);
+  return nbaLinksPromise;
+}
+
+function fmtLinkPoint(v) {
+  if (v == null || v === "") return "";
+  const n = Number(v);
+  if (!Number.isFinite(n)) return String(v).trim();
+  return Number.isInteger(n) ? String(n) : String(Number(n.toFixed(4)));
+}
+
+function nbaTeamPairKey(away, home) {
+  const norm = (t) => {
+    const c = typeof canonicalNbaTeam === "function" ? canonicalNbaTeam(t) : t;
+    return normName(c || t);
+  };
+  const a = norm(away);
+  const h = norm(home);
+  return a && h ? `${a}|${h}` : "";
+}
+
+function nbaLinkEventIndex() {
+  if (!state.nbaLinks?.events) return null;
+  if (state._nbaLinkEvIdx) return state._nbaLinkEvIdx;
+  const byPair = new Map();
+  Object.values(state.nbaLinks.events).forEach((ev) => {
+    const k = nbaTeamPairKey(ev.away, ev.home);
+    if (k) byPair.set(k, ev);
+  });
+  state._nbaLinkEvIdx = byPair;
+  return byPair;
+}
+
+function findNbaLinkEvent(row) {
+  const idx = nbaLinkEventIndex();
+  if (!idx || !row) return null;
+  let away = row.away_team || "";
+  let home = row.home_team || "";
+  if ((!away || !home) && row.game) {
+    const parts = String(row.game).split(/\s*(?:@|vs\.?)\s*/i);
+    if (parts.length === 2) {
+      away = away || parts[0];
+      home = home || parts[1];
+    }
+  }
+  const key = nbaTeamPairKey(away, home);
+  if (key && idx.has(key)) return idx.get(key);
+  const rev = nbaTeamPairKey(home, away);
+  if (rev && idx.has(rev)) return idx.get(rev);
+  return null;
+}
+
+function resolveBookLinkUrl(rawUrl, overrideState) {
+  if (!rawUrl) return { url: "", needsState: false };
+  let url = String(rawUrl)
+    .replaceAll("{pickType}", "single")
+    .replaceAll("{wagerAmount}", "")
+    .replaceAll("/{wager}", "")
+    .replaceAll("{wager}", "");
+  if (url.includes("{state}")) {
+    const st = String(overrideState ?? state.bookState ?? "").trim().toLowerCase();
+    if (!st) return { url, needsState: true };
+    url = url.replaceAll("{state}", st);
+  }
+  return { url, needsState: false };
+}
+
+function findBookLink(row, bookKey, opts) {
+  if (!state.nbaLinks?.events || !row || !bookKey) return null;
+  const sp = String(row.sport || "").toUpperCase();
+  if (sp && sp !== "NBA") return null;
+  const ev = findNbaLinkEvent(row);
+  if (!ev?.books) return null;
+  const canon = canonBook(bookKey);
+  const bm = ev.books[canon] || ev.books[bookKey] || (canon === "polymarket" ? ev.books.polymarket_us : null);
+  if (!bm) return null;
+
+  const market = row.market || STAT_TO_ODDS_MARKET[normName(row.stat)] || "";
+  const side = String(opts?.side ?? row.side ?? "").trim().toLowerCase();
+  const pNorm = normName(row.player);
+  const pNoSuf = pNorm.replace(/\b(jr|sr|ii|iii|iv|v)\b/g, " ").replace(/\s+/g, " ").trim();
+  const names = pNoSuf && pNoSuf !== pNorm ? [pNorm, pNoSuf] : [pNorm];
+
+  const candLines = [];
+  const addLine = (v) => {
+    const s = fmtLinkPoint(v);
+    if (!candLines.includes(s)) candLines.push(s);
+  };
+  if (opts?.line != null) addLine(opts.line);
+  const off = typeof bookOffer === "function" ? bookOffer(row, canon) : null;
+  if (off?.line != null) addLine(off.line);
+  if (row.line != null) addLine(row.line);
+  if (row.book_line != null) addLine(row.book_line);
+  addLine("");
+
+  if (bm.o && market && pNorm) {
+    for (const nm of names) {
+      for (const ln of candLines) {
+        const k1 = `${market}|${nm}|${side}|${ln}`;
+        if (bm.o[k1]) {
+          const r = resolveBookLinkUrl(bm.o[k1]);
+          return { ...r, rawUrl: bm.o[k1], level: "slip" };
+        }
+        if (side) {
+          const k2 = `${market}|${nm}||${ln}`;
+          if (bm.o[k2]) {
+            const r = resolveBookLinkUrl(bm.o[k2]);
+            return { ...r, rawUrl: bm.o[k2], level: "slip" };
+          }
+        }
+      }
+    }
+  }
+  if (bm.m && market && bm.m[market]) {
+    const r = resolveBookLinkUrl(bm.m[market]);
+    return { ...r, rawUrl: bm.m[market], level: "market" };
+  }
+  if (bm.e) {
+    const r = resolveBookLinkUrl(bm.e);
+    return { ...r, rawUrl: bm.e, level: "event" };
+  }
+  return null;
+}
+
+function bookBetBtnHtml(row, bookKey, opts) {
+  const hit = findBookLink(row, bookKey, opts);
+  if (!hit) return "";
+  const canon = canonBook(bookKey);
+  const meta = BOOK_BY_KEY[canon];
+  const short = meta?.label || canon.toUpperCase();
+  const full = meta?.name || short;
+  const mini = !!opts?.mini;
+  const isFallback = hit.level !== "slip";
+  let text = "";
+  let title = "";
+  if (hit.level === "slip") {
+    text = mini ? "Bet ↗" : `Bet at ${short}`;
+    title = `Add to bet slip on ${full}${hit.needsState ? " (select state)" : ""}`;
+  } else if (hit.level === "market") {
+    text = mini ? "Mkt ↗" : `Open market at ${short}`;
+    title = `Open market on ${full}${hit.needsState ? " (select state)" : ""}`;
+  } else {
+    text = mini ? "Game ↗" : `Open game at ${short}`;
+    title = `Open game page on ${full}${hit.needsState ? " (select state)" : ""}`;
+  }
+  const logo = !mini && meta ? bookMark(meta, "sm") : "";
+  const cls = `bet-link-btn${isFallback ? " is-fallback" : ""}${mini ? " is-mini" : ""}`;
+  const href = hit.needsState ? "#" : hit.url;
+  const extra = hit.needsState
+    ? ` data-needs-state="1" data-raw-url="${escapeHtml(hit.rawUrl)}" data-book-name="${escapeHtml(full)}"`
+    : "";
+  return `<a class="${cls}" href="${escapeHtml(href)}" target="_blank" rel="noopener" title="${escapeHtml(title)}"${extra}>${logo}<span>${escapeHtml(text)}</span></a>`;
+}
+
+function bestSlipBookForRow(row) {
+  if (!row) return "";
+  if (row.bookKey) return row.bookKey;
+  if (row.best?.book) return row.best.book;
+  const pref = ["draftkings", "fanduel", "williamhill_us", "betmgm", "betrivers", "espnbet", "fanatics", "hardrockbet", "prophetx", "novig"];
+  for (const k of pref) {
+    if (row.books?.[k] && findBookLink(row, k)?.level === "slip") return k;
+  }
+  return "";
+}
+
+document.addEventListener("click", (e) => {
+  const a = e.target.closest("a.bet-link-btn");
+  if (!a) return;
+  e.stopPropagation();
+  if (a.dataset.needsState === "1") {
+    e.preventDefault();
+    const sel = $("bookState");
+    const bookName = a.dataset.bookName || "this sportsbook";
+    const typed = window.prompt(`Enter your 2-letter state code (e.g. IL, NJ, PA, OH, MI, NY) to open ${bookName}:`, state.bookState || "");
+    const clean = String(typed || "").trim().toLowerCase().replace(/[^a-z]/g, "").slice(0, 2);
+    if (!clean) {
+      if (sel) sel.focus();
+      return;
+    }
+    state.bookState = clean;
+    localStorage.setItem("ev_book_state", clean);
+    if (sel) {
+      if (![...sel.options].some((o) => o.value === clean)) {
+        const opt = document.createElement("option");
+        opt.value = clean;
+        opt.textContent = clean.toUpperCase();
+        sel.appendChild(opt);
+      }
+      sel.value = clean;
+    }
+    const resolved = resolveBookLinkUrl(a.dataset.rawUrl, clean);
+    if (resolved.url && !resolved.needsState) {
+      window.open(resolved.url, "_blank", "noopener");
+    }
+    if (state.section === "bets") renderBets();
+    else if (state.section === "slip") renderSlip();
+    else render();
+  }
+});
+
+(function wireBookStateSelect() {
+  const initSel = () => {
+    const sel = $("bookState");
+    if (!sel) return;
+    if (state.bookState) {
+      if (![...sel.options].some((o) => o.value === state.bookState)) {
+        const opt = document.createElement("option");
+        opt.value = state.bookState;
+        opt.textContent = state.bookState.toUpperCase();
+        sel.appendChild(opt);
+      }
+      sel.value = state.bookState;
+    }
+    sel.addEventListener("change", () => {
+      state.bookState = sel.value || "";
+      if (state.bookState) localStorage.setItem("ev_book_state", state.bookState);
+      else localStorage.removeItem("ev_book_state");
+      if (state.section === "bets") renderBets();
+      else if (state.section === "slip") renderSlip();
+      else render();
+      toast(state.bookState ? `Sportsbook state set to ${state.bookState.toUpperCase()}` : "Sportsbook state cleared");
+    });
+  };
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initSel);
+  else initSel();
+})();
+
+
 function slipLines(row) {
   return [row?.line, row?.pp_line, row?.dfs?.prizepicks?.line]
     .map(Number)
@@ -4834,6 +5118,7 @@ function renderCorrStacksHtml() {
           ${bTag}
           ${leg.price != null ? `<span class="gp-price-pill">${escapeHtml(String(leg.price))}</span>` : ""}
           ${edgeTxt}
+          ${leg.bookKey ? bookBetBtnHtml(leg, leg.bookKey, { line: leg.line, mini: true }) : ""}
         </div>
       </div>`;
     }).join("");
@@ -5215,6 +5500,7 @@ function renderSlip() {
             ${pct != null ? `<span class="gp-price-pill">${(pct * 100).toFixed(1)}%</span>` : ""}
           </div>
           ${gm ? `<div class="game" style="margin-top:2px">${escapeHtml(gm)}</div>` : ""}
+          ${(() => { const bk = bestSlipBookForRow(r); const btn = bk ? bookBetBtnHtml(r, bk, { line: slipLine(r) }) : ""; return btn ? `<div class="slip-leg-links">${btn}</div>` : ""; })()}
         </div>
         <button type="button" class="slip-leg-rm" data-slip="${i}" title="Remove leg" aria-label="Remove leg">&times;</button>
       </div>`;
@@ -8636,7 +8922,7 @@ function betCardHtml(p, i) {
       const evCls = ks.evDollar >= 0 ? "good" : "bad";
       return `<div class="bet-kelly"><span>Rec: <b>$${ks.stake.toFixed(2)}</b></span><span class="${evCls}">EV ${ks.evDollar >= 0 ? "+$" + ks.evDollar.toFixed(2) : "-$" + Math.abs(ks.evDollar).toFixed(2)}</span></div>`;
     })()}
-    <button type="button" class="book-pick drop" data-bet-i="${i}">Remove</button>
+    <div class="bet-card-actions">${p.bookKey ? bookBetBtnHtml(p, p.bookKey, { line: p.line }) : ""}<button type="button" class="book-pick drop" data-bet-i="${i}">Remove</button></div>
   </article>`;
 }
 
@@ -8869,7 +9155,7 @@ function render(full) {
         <td>${escapeHtml(r.stat)}</td>
         <td class="line-cell"><div class="line-stack">${sideTag(r.side)}<div class="line-num">${r.line ?? ""}</div></div></td>
         <td>${meta ? bookMark(meta, "sm") + " " + escapeHtml(meta.name) : best.book}</td>
-        <td>${american(best.price)}</td>
+        <td><div>${american(best.price)}</div>${bookBetBtnHtml(r, best.book, { line: r.line })}</td>
         <td>${best.fair}%${r.avg_line != null ? `<div class="line-note">mkt ${r.avg_line}</div>` : ""}</td>
         <td><span class="pct good">+${best.edge}</span><div class="line-note">${sportsbookCount(r)} books</div></td>
       </tr>`;
@@ -8897,7 +9183,7 @@ function render(full) {
                   <span class="pcard-book">${meta ? bookMark(meta, "sm") + " " + escapeHtml(meta.name) : escapeHtml(best.book)}</span>
                   <span class="price">${american(best.price)}</span>
                 </div>
-                <div class="pcard-actions">${likeButton(pick, "cell")}</div>
+                <div class="pcard-actions">${bookBetBtnHtml(r, best.book, { line: r.line })}${likeButton(pick, "cell")}</div>
               </article>`;
             }).join("")
           : '<div class="empty">No book is beating the market right now.</div>';
@@ -11246,6 +11532,14 @@ function openPlayerPopup(player, eventId, market, side, line, book, opts) {
           const cp = exchangeCopyText(focus, "prophetx", focus.side, focus.books.prophetx.price);
           out.push(`<button type="button" class="tab copy-bet-btn" data-copy="${escapeHtml(cp)}">Copy ProphetX</button><a class="tab" href="${EXCHANGE_SITE_URLS.prophetx}" target="_blank" rel="noopener">ProphetX ↗</a>`);
         }
+        const sbOrder = ["draftkings", "fanduel", "williamhill_us", "betmgm", "betrivers", "espnbet", "fanatics", "hardrockbet"];
+        let sbShown = 0;
+        for (const sbk of sbOrder) {
+          if (sbShown >= 5) break;
+          if (!focus.books?.[sbk]) continue;
+          const bHtml = bookBetBtnHtml(focus, sbk, { line: focus.books[sbk]?.line ?? focus.line });
+          if (bHtml) { out.push(bHtml); sbShown++; }
+        }
         return out.join("");
       })()}
     </div>
@@ -11803,6 +12097,7 @@ async function loadData(opts = {}) {
       loadNbaWithWithout();
       loadNbaSheetProj();
       loadNbaStarters();
+      loadNbaLinks(!!opts.force);
     }
     const sport = sportEarly;
     state.sport = sport;
