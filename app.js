@@ -474,13 +474,116 @@ function sameLineMarketMedian(row) {
   return null;
 }
 
-function bookNoVig(row) {
+// Sharp-weighted consensus fair probability configuration.
+// Sharp sportsbooks & low-vig exchanges carry 3x weight; mainstream US books 1x;
+// liquid prediction exchanges (Kalshi/Polymarket >= $1,000 traded/liquidity) 2x, else 0.75x;
+// soft, offshore, international, and DFS-derived books 0.5x.
+const SHARP_FAIR_WEIGHTS = {
+  // Sharp tier (3x)
+  pinnacle: 3.0,
+  circasports: 3.0,
+  circa: 3.0,
+  lowvig: 3.0,
+  novig: 3.0,
+  prophetx: 3.0,
+  betfair: 3.0,
+  betfair_ex_eu: 3.0,
+  betfair_ex_uk: 3.0,
+  betfair_ex_au: 3.0,
+  matchbook: 3.0,
+  smarkets: 3.0,
+  // Mainstream US books (1x)
+  draftkings: 1.0,
+  fanduel: 1.0,
+  betmgm: 1.0,
+  williamhill_us: 1.0,
+  betrivers: 1.0,
+  espnbet: 1.0,
+  fanatics: 1.0,
+  hardrockbet: 1.0,
+  betparx: 1.0,
+  ballybet: 1.0,
+  pointsbet: 1.0,
+  // Prediction exchanges (upgraded to 2x when liquid >= $1,000)
+  kalshi: 0.75,
+  polymarket: 0.75,
+  polymarket_us: 0.75,
+  betopenly: 0.75,
+  // Soft / offshore / international / DFS-derived (0.5x)
+  bovada: 0.5,
+  betonlineag: 0.5,
+  mybookieag: 0.5,
+  betus: 0.5,
+  betwhale: 0.5,
+  fliff: 0.5,
+  rebet: 0.5,
+  parlayplay: 0.5,
+  courtside: 0.5,
+  dabble_au: 0.5,
+  betright: 0.5,
+  sportsbet: 0.5,
+  neds: 0.5,
+  ladbrokes: 0.5,
+  tab: 0.5,
+  tabtouch: 0.5,
+  unibet: 0.5,
+  betway: 0.5,
+  coral: 0.5,
+  sport888: 0.5,
+  paddypower: 0.5,
+  picklebet_au: 0.5,
+};
+const SHARP_FAIR_LIQUID_USD = 1000;
+const SHARP_FAIR_LIQUID_WEIGHT = 2.0;
+const SHARP_FAIR_DEFAULT_WEIGHT = 0.5;
+const SHARP_FAIR_MAX_SINGLE_SHARE = 0.55;
+const SHARP_FAIR_TOOLTIP = "Fair: sharp-weighted (Pinnacle/Circa/Novig/ProphetX 3x, liquid Kalshi/Polymarket 2x, US books 1x, soft/offshore 0.5x; outliers >8 pts dropped, single-book weight capped)";
+
+function sharpBookWeight(key, row) {
+  const k = typeof canonBook === "function" ? canonBook(key) : String(key || "").toLowerCase();
+  if (k === "polymarket" || k === "polymarket_us") {
+    const pm = typeof rowPolymarketVol === "function" ? rowPolymarketVol(row) : null;
+    if (pm && (Number(pm.dollar || 0) >= SHARP_FAIR_LIQUID_USD || Number(pm.liquidity || 0) >= SHARP_FAIR_LIQUID_USD)) {
+      return SHARP_FAIR_LIQUID_WEIGHT;
+    }
+    return SHARP_FAIR_WEIGHTS[k] ?? 0.75;
+  }
+  if (k === "kalshi") {
+    const kv = typeof rowKalshiVol === "function" ? rowKalshiVol(row) : null;
+    if (kv && Number(kv.dollar || 0) >= SHARP_FAIR_LIQUID_USD) return SHARP_FAIR_LIQUID_WEIGHT;
+    return SHARP_FAIR_WEIGHTS[k] ?? 0.75;
+  }
+  return SHARP_FAIR_WEIGHTS[k] ?? SHARP_FAIR_DEFAULT_WEIGHT;
+}
+
+function weightedConsensusProb(entries) {
+  if (!entries || !entries.length) return null;
+  const sorted = entries.map((e) => e.prob).sort((a, b) => a - b);
+  const mid = sorted[Math.floor(sorted.length / 2)];
+  const tight = entries.filter((e) => Math.abs(e.prob - mid) <= 8);
+  const pool = tight.length >= 2 ? tight : entries;
+  const totalW = pool.reduce((s, e) => s + (e.w > 0 ? e.w : SHARP_FAIR_DEFAULT_WEIGHT), 0);
+  if (!(totalW > 0)) return +mid.toFixed(1);
+  let wSum = 0;
+  let wProb = 0;
+  for (const e of pool) {
+    let ew = e.w > 0 ? e.w : SHARP_FAIR_DEFAULT_WEIGHT;
+    if (pool.length >= 3 && ew / totalW > SHARP_FAIR_MAX_SINGLE_SHARE) {
+      ew = (SHARP_FAIR_MAX_SINGLE_SHARE / (1 - SHARP_FAIR_MAX_SINGLE_SHARE)) * (totalW - ew);
+    }
+    wSum += ew;
+    wProb += e.prob * ew;
+  }
+  return wSum > 0 ? +(wProb / wSum).toFixed(1) : +mid.toFixed(1);
+}
+
+// Legacy unweighted median fair probability (kept for before/after comparison).
+function bookNoVigUnweighted(row) {
   const line = Number(row.line);
   const vals = Object.entries(mergeBooks(row.books) || {})
     .filter(([k, b]) => {
       if (!b || DFS_KEYS.has(k)) return false;
       const bl = Number(b.line);
-      // Whole number lines must match exactly. Do not borrow a .5 line.
       const tol = isWholeLine(line) ? 0.05 : 0.6;
       if (Number.isFinite(line) && Number.isFinite(bl) && Math.abs(bl - line) > tol) return false;
       return true;
@@ -494,6 +597,22 @@ function bookNoVig(row) {
   const pool = tight.length >= 2 ? tight : vals;
   pool.sort((a, b) => a - b);
   return +pool[Math.floor(pool.length / 2)].toFixed(1);
+}
+
+function bookNoVig(row) {
+  const line = Number(row.line);
+  const entries = [];
+  Object.entries(mergeBooks(row.books) || {}).forEach(([k, b]) => {
+    if (!b || DFS_KEYS.has(k)) return;
+    const bl = Number(b.line);
+    // Whole number lines must match exactly. Do not borrow a .5 line.
+    const tol = isWholeLine(line) ? 0.05 : 0.6;
+    if (Number.isFinite(line) && Number.isFinite(bl) && Math.abs(bl - line) > tol) return;
+    const prob = cleanBookProb(row, k, b, 12);
+    if (!Number.isFinite(prob) || prob <= 5 || prob >= 95) return;
+    entries.push({ k, prob, w: sharpBookWeight(k, row) });
+  });
+  return weightedConsensusProb(entries);
 }
 
 function offerImplied(row) {
@@ -513,7 +632,7 @@ function offerImplied(row) {
   return +Math.min(...impl).toFixed(1);
 }
 
-function exchangeFair(row, skip) {
+function exchangeFairUnweighted(row, skip) {
   const pack = fairQuotes(row, skip);
   if (!pack.vals.length) return null;
   const vals = pack.vals.slice().sort((a, b) => a - b);
@@ -522,6 +641,14 @@ function exchangeFair(row, skip) {
   const pool = vals.slice(lo, hi);
   const use = pool.length ? pool : vals;
   return +(use.reduce((a, b) => a + b, 0) / use.length).toFixed(1);
+}
+
+function exchangeFair(row, skip) {
+  const pack = fairQuotes(row, skip);
+  if (pack.weighted && pack.weighted.length) return weightedConsensusProb(pack.weighted);
+  if (!pack.vals.length) return null;
+  const vals = pack.vals.slice().sort((a, b) => a - b);
+  return +vals[Math.floor(vals.length / 2)].toFixed(1);
 }
 
 const DFS_KEYS = new Set(["prizepicks", "underdog", "pick6", "betr", "dabble"]);
@@ -593,11 +720,12 @@ function fairQuotes(row, skip) {
     pool = [];
   }
   const vals = [];
+  const weighted = [];
   pool.forEach((b) => {
     vals.push(b.use);
-    if (b.k === "pinnacle") vals.push(b.use);
+    weighted.push({ k: b.k, prob: b.use, w: sharpBookWeight(b.k, row) });
   });
-  return { vals, nBooks: pool.length, seen: books.length, dropped, split, stale: dropped > 0 };
+  return { vals, weighted, nBooks: pool.length, seen: books.length, dropped, split, stale: dropped > 0 };
 }
 
 function exchangeEffectiveImplied(key, rawPct) {
@@ -1150,7 +1278,7 @@ function edgeNote(row) {
   }
   const n = pack.nBooks;
   const stale = pack.stale ? " · stale" : "";
-  return ` <span class="line-note">${n} book${n === 1 ? "" : "s"}${stale}</span>`;
+  return ` <span class="line-note" title="${escapeHtml(SHARP_FAIR_TOOLTIP)}">${n} book${n === 1 ? "" : "s"}${stale} · Fair: sharp-weighted</span>`;
 }
 
 function pctClass(pct) {
@@ -4137,8 +4265,8 @@ function renderHead() {
     <th data-key="stat">Stat</th>
     <th data-key="line">Line</th>
     <th data-key="pp_tier">Tier</th>
-    <th data-key="pct_to_hit">% to Hit</th>
-    <th data-key="ev">Edge</th>
+    <th data-key="pct_to_hit" title="${escapeHtml(SHARP_FAIR_TOOLTIP)}">% to Hit</th>
+    <th data-key="ev" title="${escapeHtml(SHARP_FAIR_TOOLTIP)}">Edge</th>
     <th data-key="kalshi_vol" title="Exchange traded volume — Kalshi + Polymarket (click to sort)">Vol</th>
     <th>Best</th>`;
   const books = visibleBooks().map((b) =>
@@ -6068,8 +6196,8 @@ function syncTabs() {
     note.hidden = !priced || sectionOn;
     if (!note.hidden) {
       note.textContent = state.view === "dabble" || state.view === "betr"
-        ? "Edge is the traditional-book fair at this line, minus this book's price. One book cannot make an edge. Two books more than 8 points apart are marked split and get no edge. A price more than 8 points off the rest is ignored and marked stale."
-        : "Edge is traditional-book fair at this exact line minus effective exchange cost, net of platform fees (Kalshi 7%·p·(1-p), ProphetX 2% on win, Novig 1% on win). One book cannot make the edge. A book more than 8 points off the rest is ignored.";
+        ? "Fair: sharp-weighted (Pinnacle/Circa 3x, US books 1x, soft 0.5x). Edge is sharp-weighted fair at this line minus this book's price. Outliers >8 pts are dropped."
+        : "Fair: sharp-weighted (Pinnacle/Circa 3x, US books 1x, soft 0.5x). Edge is sharp-weighted traditional-book fair at this exact line minus effective exchange cost, net of platform fees (Kalshi 7%·p·(1-p), ProphetX 2% on win, Novig 1% on win). Outliers >8 pts are dropped.";
     }
   }
   const picksSel = $("picks");
@@ -6518,8 +6646,8 @@ function previewBestMarkets(rows) {
         <span class="pct good">+${p.arb.toFixed(2)}%</span>
       </div>
       <div class="gp-arb-legs">
-        <span class="gp-arb-leg">${sideTag("Over")} ${om ? bookMark(om, "sm") : escapeHtml(p.over.book)} <b>${american(p.over.price)}</b></span>
-        <span class="gp-arb-leg">${sideTag("Under")} ${um ? bookMark(um, "sm") : escapeHtml(p.under.book)} <b>${american(p.under.price)}</b></span>
+        <span class="gp-arb-leg">${sideTag("Over")} ${om ? bookMark(om, "sm") : escapeHtml(p.over.book)} <b>${american(p.over.price)}</b>${exchangeCentsHtml(p.over.book, p.over.price, p.over.cents)}</span>
+        <span class="gp-arb-leg">${sideTag("Under")} ${um ? bookMark(um, "sm") : escapeHtml(p.under.book)} <b>${american(p.under.price)}</b>${exchangeCentsHtml(p.under.book, p.under.price, p.under.cents)}</span>
       </div>
     </div>`;
   };
@@ -8552,24 +8680,29 @@ function arbQuoteMeta(row, book, line) {
     const px = Number(k?.price);
     if (!Number.isFinite(px)) return null;
     if (k.line != null && line != null && Math.abs(Number(k.line) - Number(line)) > 0.01) return null;
-    return { price: px, url: k.url, ticker: k.ticker, event: k.event, dollar: k.dollar };
+    return { price: px, cents: k.cents != null ? Math.round(k.cents) : null, url: k.url, ticker: k.ticker, event: k.event, dollar: k.dollar };
   }
-  const b = mergeBooks(row.books || {})[book];
+  const merged = mergeBooks(row.books || {});
+  const b = merged[book] || (book === "polymarket" ? merged.polymarket_us : null);
   const px = Number(b?.price);
   if (!Number.isFinite(px)) return null;
   if (b.line != null && b.line !== "" && line != null && Math.abs(Number(b.line) - Number(line)) > 0.01) return null;
   if (book === "polymarket") {
-    const pm = polymarketMatch(row);
-    const m = pm?.exact ? pm.market : null;
+    const hit = polymarketArbMatch(row, line);
+    const m = hit?.market || null;
+    const ip = bookImplied(px);
     return {
       price: px,
+      cents: ip != null ? Math.round(ip) : null,
       url: m ? polymarketUrl(m) : EXCHANGE_SITE_URLS.polymarket,
       slug: m?.slug || "",
       dollar: m?.dollar || 0,
       liveEligible: !!(m && m.slug),
+      pmMatchedBy: hit?.matchedBy || "",
     };
   }
-  return { price: px };
+  const ip = EXCHANGE_KEYS.has(book) ? bookImplied(px) : null;
+  return { price: px, cents: ip != null ? Math.round(ip) : null };
 }
 
 function arbQuote(row, book, line) {
@@ -8584,7 +8717,7 @@ function bestArbQuote(row, books, line, cap) {
     if (px == null || Math.abs(px) >= cap || Math.abs(px) < 100) return;
     const ip = bookImplied(px);
     if (ip == null) return;
-    if (!best || ip < best.ip) best = { book: k, price: px, ip, url: q.url || "", slug: q.slug || "", ticker: q.ticker || "", event: q.event || "", liveEligible: !!q.liveEligible };
+    if (!best || ip < best.ip) best = { book: k, price: px, ip, cents: q.cents ?? Math.round(ip), url: q.url || "", slug: q.slug || "", ticker: q.ticker || "", event: q.event || "", liveEligible: !!q.liveEligible, pmMatchedBy: q.pmMatchedBy || "" };
   });
   return best;
 }
@@ -8659,74 +8792,172 @@ function arbPairs(rows) {
   return out.sort((a, b) => b.arb - a.arb);
 }
 
+function exchangeCentsValue(book, americanPrice, exactCents) {
+  const k = typeof canonBook === "function" ? canonBook(book) : String(book || "").toLowerCase();
+  if (!EXCHANGE_KEYS.has(k)) return null;
+  if (exactCents != null && Number.isFinite(Number(exactCents))) {
+    const c = Math.round(Number(exactCents));
+    if (c >= 1 && c <= 99) return c;
+  }
+  const ip = bookImplied(americanPrice);
+  if (ip == null || !Number.isFinite(ip)) return null;
+  const c = Math.round(ip);
+  return c >= 1 && c <= 99 ? c : null;
+}
+
+function exchangeCentsHtml(book, americanPrice, exactCents) {
+  const c = exchangeCentsValue(book, americanPrice, exactCents);
+  if (c == null) return "";
+  return `<span class="arb-cents" title="Exchange contract price">${c}¢</span>`;
+}
+
+function polymarketArbMatch(row, targetLine) {
+  const direct = polymarketMatch(row);
+  if (direct?.exact && direct.market?.slug) return { market: direct.market, matchedBy: "exact" };
+  const pmProps = state.data?.polymarket?.props || [];
+  if (!row || !pmProps.length) return null;
+  const player = nameKey(row.player);
+  const parts = player.split(" ").filter(Boolean);
+  const last = parts.at(-1) || "";
+  const firstInit = parts[0]?.[0] || "";
+  const kind = kalshiKind(row.stat);
+  const ln = Number(targetLine ?? row.line);
+  if (!last || last.length < 3 || !kind || !Number.isFinite(ln)) return null;
+  const gameTok = nameKey(matchup(row) || row.game || "").split(" ").filter((w) => w.length >= 3);
+  const rowDay = row.commence_time ? String(row.commence_time).slice(0, 10) : "";
+  const cands = pmProps.filter((m) => {
+    if (!m || !m.slug) return false;
+    const mk = m.kind || kalshiKind(m.title);
+    if (mk !== kind) return false;
+    const ml = m.line != null ? Number(m.line) : kalshiThreshold(m.title);
+    if (!Number.isFinite(ml) || Math.abs(ml - ln) > 0.05) return false;
+    const hay = nameKey(`${m.title || ""} ${m.subtitle || ""} ${m.slug || ""}`);
+    if (!hay.includes(last)) return false;
+    if (firstInit && !hay.includes(parts[0]) && !new RegExp(`\\b${firstInit}[a-z]*\\s+${last}`).test(hay)) return false;
+    if (gameTok.length) {
+      const evHay = nameKey(`${m.event_title || ""} ${m.event_slug || ""} ${m.slug || ""}`);
+      const teamHit = gameTok.some((t) => evHay.includes(t));
+      const dayHit = rowDay && String(m.expires || m.event_slug || "").includes(rowDay);
+      if (!teamHit && !dayHit) return false;
+    }
+    return true;
+  });
+  if (!cands.length) return null;
+  cands.sort((a, b) => (Number(b.dollar) || 0) - (Number(a.dollar) || 0));
+  return { market: cands[0], matchedBy: "fallback" };
+}
+
 async function verifyArbPairLive(pair) {
   if (!pair || !pair._arbKey) return;
   const pmOver = pair.over?.book === "polymarket" && pair.over?.slug;
   const pmUnder = pair.under?.book === "polymarket" && pair.under?.slug;
   const slug = pmOver ? pair.over.slug : pmUnder ? pair.under.slug : "";
   if (!slug) return;
-  state.arbLiveCache[pair._arbKey] = { status: "checking" };
+  const snapCents = pmOver
+    ? exchangeCentsValue("polymarket", pair.over.price, pair.over.cents)
+    : exchangeCentsValue("polymarket", pair.under.price, pair.under.cents);
+  state.arbLiveCache[pair._arbKey] = { status: "checking", snapCents };
   try {
     const resp = await fetch(`https://gamma-api.polymarket.com/markets?slug=${encodeURIComponent(slug)}`, { mode: "cors" });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const list = await resp.json();
     const m = Array.isArray(list) ? list[0] : null;
-    if (!m) throw new Error("Market not found");
+    if (!m || m.closed) {
+      state.arbLiveCache[pair._arbKey] = { status: "gone", reason: m?.closed ? "Closed" : "Not found", snapCents, checkedAt: Date.now() };
+      return;
+    }
     const ask = m.bestAsk != null ? Number(m.bestAsk) : null;
     const bid = m.bestBid != null ? Number(m.bestBid) : null;
     let overPrice = pair.over.price;
     let underPrice = pair.under.price;
+    let liveCents = null;
     if (pmOver) {
       if (ask == null || !(ask >= 0.02 && ask <= 0.98)) {
-        state.arbLiveCache[pair._arbKey] = { status: "gone", reason: "No ask", checkedAt: Date.now() };
+        state.arbLiveCache[pair._arbKey] = { status: "gone", reason: "No ask", snapCents, checkedAt: Date.now() };
         return;
       }
+      liveCents = Math.round(ask * 100);
       overPrice = centsToAmerican(ask * 100);
     }
     if (pmUnder) {
       const noAsk = bid != null ? +(1 - bid).toFixed(4) : null;
       if (noAsk == null || !(noAsk >= 0.02 && noAsk <= 0.98)) {
-        state.arbLiveCache[pair._arbKey] = { status: "gone", reason: "No ask", checkedAt: Date.now() };
+        state.arbLiveCache[pair._arbKey] = { status: "gone", reason: "No ask", snapCents, checkedAt: Date.now() };
         return;
       }
+      liveCents = Math.round(noAsk * 100);
       underPrice = centsToAmerican(noAsk * 100);
     }
     const oip = bookImplied(overPrice);
     const uip = bookImplied(underPrice);
     if (oip == null || uip == null) {
-      state.arbLiveCache[pair._arbKey] = { status: "gone", reason: "No quote", checkedAt: Date.now() };
+      state.arbLiveCache[pair._arbKey] = { status: "gone", reason: "No quote", snapCents, liveCents, checkedAt: Date.now() };
       return;
     }
     const sum = oip + uip;
     const liveArb = +(((100 / sum) - 1) * 100).toFixed(2);
+    const moved = snapCents != null && liveCents != null && Math.abs(liveCents - snapCents) >= 1;
+    const status = liveArb <= 0 ? "gone" : moved ? "moved" : "live";
     state.arbLiveCache[pair._arbKey] = {
-      status: liveArb > 0 ? "live" : "gone",
+      status,
       overPrice,
       underPrice,
+      overCents: pmOver ? liveCents : exchangeCentsValue(pair.over.book, overPrice, pair.over.cents),
+      underCents: pmUnder ? liveCents : exchangeCentsValue(pair.under.book, underPrice, pair.under.cents),
+      snapCents,
+      liveCents,
       arb: liveArb,
       overStake: +(oip / sum * 100).toFixed(1),
       underStake: +(uip / sum * 100).toFixed(1),
       checkedAt: Date.now(),
     };
   } catch (_) {
-    state.arbLiveCache[pair._arbKey] = { status: "error", checkedAt: Date.now() };
+    state.arbLiveCache[pair._arbKey] = { status: "error", snapCents, checkedAt: Date.now() };
   }
 }
 
-async function verifyVisibleArbsLive() {
+let _arbAutoVerifyTimer = null;
+function scheduleAutoVerifyArbs() {
+  if (_arbAutoVerifyTimer || state.arbVerifying) return;
+  const now = Date.now();
+  const stale = (state._lastArbPairs || [])
+    .filter((p) => (p.over?.liveEligible || p.under?.liveEligible))
+    .filter((p) => {
+      const c = state.arbLiveCache?.[p._arbKey];
+      return !c || (c.status !== "checking" && (!c.checkedAt || now - c.checkedAt > 90000));
+    })
+    .slice(0, 12);
+  if (!stale.length) return;
+  _arbAutoVerifyTimer = setTimeout(() => {
+    _arbAutoVerifyTimer = null;
+    if (state.view === "arb" && arbDesk() === "exchange") verifyVisibleArbsLive({ auto: true });
+  }, 150);
+}
+
+async function verifyVisibleArbsLive(opts = {}) {
   if (state.arbVerifying) return;
-  const pairs = (state._lastArbPairs || []).filter((p) => (p.over?.liveEligible || p.under?.liveEligible)).slice(0, 8);
+  const now = Date.now();
+  const eligible = (state._lastArbPairs || []).filter((p) => (p.over?.liveEligible || p.under?.liveEligible));
+  const pairs = (opts.auto
+    ? eligible.filter((p) => {
+        const c = state.arbLiveCache?.[p._arbKey];
+        return !c || (!c.checkedAt || now - c.checkedAt > 90000);
+      })
+    : eligible
+  ).slice(0, 12);
   if (!pairs.length) {
-    if (typeof toast === "function") toast("No live-verifiable Polymarket legs on screen right now.");
+    if (!opts.auto && typeof toast === "function") toast("No live-verifiable Polymarket legs on screen right now.");
     return;
   }
   state.arbVerifying = true;
-  render();
+  if (!opts.auto) render();
   try {
-    await Promise.all(pairs.map((p) => verifyArbPairLive(p)));
+    for (let i = 0; i < pairs.length; i += 4) {
+      await Promise.all(pairs.slice(i, i + 4).map((p) => verifyArbPairLive(p)));
+    }
   } finally {
     state.arbVerifying = false;
-    render();
+    if (state.view === "arb") render();
   }
 }
 
@@ -9206,18 +9437,18 @@ function render(full) {
     $("count").textContent = `${hits.length} books edges`;
     $("empty").style.display = hits.length ? "none" : "block";
     $("empty").textContent = "No book is beating the market right now.";
-    $("headrow").innerHTML = `<th>Player</th><th>Stat</th><th>Line</th><th>Book</th><th>Price</th><th>Fair</th><th>Edge</th>`;
+    $("headrow").innerHTML = `<th>Player</th><th>Stat</th><th>Line</th><th>Book</th><th>Price</th><th title="${escapeHtml(SHARP_FAIR_TOOLTIP)}">Fair</th><th title="${escapeHtml(SHARP_FAIR_TOOLTIP)}">Edge</th>`;
     $("tbody").innerHTML = hits.slice(0, 200).map(({ r, best }) => {
       const meta = extraBookMeta(best.book);
       return `<tr>
         <td><div class="player-row">${headshotTag(r.headshot)}<button type="button" class="player-btn" data-player="${escapeHtml(r.player)}" data-eid="${escapeHtml(r.event_id || "")}" data-market="${escapeHtml(r.market || "")}" data-side="${escapeHtml(r.side)}">${escapeHtml(r.player)}${posTag(r)}</button></div>
           <div class="game"><span class="sport-tag ${escapeHtml(String(r.sport || "").toLowerCase())}">${escapeHtml(r.sport || "")}</span> ${escapeHtml(matchup(r))}</div></td>
         <td>${escapeHtml(r.stat)}</td>
-        <td class="line-cell"><div class="line-stack">${sideTag(r.side)}<div class="line-num">${r.line ?? ""}</div></div></td>
+        <td class="line-cell"><div class="line-stack">${sideTag(r.side)}<div class="line-num">${r.line ?? ""}</div>${movePillHtml(r, best.price)}</div></td>
         <td>${meta ? bookMark(meta, "sm") + " " + escapeHtml(meta.name) : best.book}</td>
         <td><div>${american(best.price)}</div>${bookBetBtnHtml(r, best.book, { line: r.line })}</td>
-        <td>${best.fair}%${r.avg_line != null ? `<div class="line-note">mkt ${r.avg_line}</div>` : ""}</td>
-        <td><span class="pct good">+${best.edge}</span><div class="line-note">${sportsbookCount(r)} books</div></td>
+        <td title="${escapeHtml(SHARP_FAIR_TOOLTIP)}">${best.fair}%<div class="line-note">Fair: sharp-weighted${r.avg_line != null ? ` · mkt ${r.avg_line}` : ""}</div></td>
+        <td title="${escapeHtml(SHARP_FAIR_TOOLTIP)}"><span class="pct good">+${best.edge}</span><div class="line-note">${sportsbookCount(r)} books</div></td>
       </tr>`;
     }).join("");
     if (effectiveLayout() === "cards") {
@@ -9293,19 +9524,24 @@ function render(full) {
       const live = state.arbLiveCache?.[p._arbKey];
       const overPrice = live && live.overPrice != null ? live.overPrice : p.over.price;
       const underPrice = live && live.underPrice != null ? live.underPrice : p.under.price;
+      const overCents = live && live.overCents != null ? live.overCents : p.over.cents;
+      const underCents = live && live.underCents != null ? live.underCents : p.under.cents;
       const arbVal = live && live.arb != null ? live.arb : p.arb;
       const overStake = live && live.overStake != null ? live.overStake : p.overStake;
       const underStake = live && live.underStake != null ? live.underStake : p.underStake;
       const hasLiveCheck = !!(p.over?.liveEligible || p.under?.liveEligible);
+      const isGone = live?.status === "gone" || arbVal <= 0;
       let statusHtml = "";
       if (live?.status === "checking") statusHtml = `<span class="arb-status-pill snap">Checking…</span>`;
-      else if (live?.status === "live") statusHtml = `<span class="arb-status-pill live">Live ✓</span>`;
-      else if (live?.status === "gone") statusHtml = `<span class="arb-status-pill gone">Moved / Gone</span>`;
+      else if (live?.status === "live") statusHtml = `<span class="arb-status-pill live">Live ✓${live.liveCents != null ? ` ${live.liveCents}¢` : ""}</span>`;
+      else if (live?.status === "moved") statusHtml = `<span class="arb-status-pill moved" title="Snapshot ${live.snapCents ?? "?"}¢ → Live ${live.liveCents ?? "?"}¢">Moved → ${live.liveCents}¢</span>`;
+      else if (live?.status === "gone") statusHtml = `<span class="arb-status-pill gone" title="Arb no longer available at live Polymarket ask">${live.liveCents != null ? `Moved → ${live.liveCents}¢ · Gone` : (live.reason ? `Gone · ${escapeHtml(live.reason)}` : "Arb gone")}</span>`;
       else if (live?.status === "error") statusHtml = `<span class="arb-status-pill warn">Check failed</span>`;
       else if (arbVal > 5 || (desk === "exchange" && ageMin != null && ageMin > 20)) statusHtml = `<span class="arb-status-pill warn">Stale / Verify</span>`;
       else if (desk === "exchange") statusHtml = `<span class="arb-status-pill snap">Snapshot</span>`;
-      return { live, overPrice, underPrice, arbVal, overStake, underStake, hasLiveCheck, statusHtml };
+      return { live, overPrice, underPrice, overCents, underCents, arbVal, overStake, underStake, hasLiveCheck, isGone, statusHtml };
     };
+    if (desk === "exchange") scheduleAutoVerifyArbs();
 
     $("count").textContent = `${pairs.length} ${deskName} arbs`;
     $("empty").style.display = pairs.length ? "none" : "block";
@@ -9326,13 +9562,13 @@ function render(full) {
       const chkBtn = rv.hasLiveCheck
         ? `<button type="button" class="ex-mini-btn live-chk" data-arb-verify="${escapeHtml(p._arbKey)}" title="Verify live Polymarket ask">Check live</button>`
         : "";
-      return `<tr>
+      return `<tr class="${rv.isGone ? "arb-gone" : ""}">
         <td><div class="player-row">${headshotTag(p.headshot)}<button type="button" class="player-btn" data-player="${escapeHtml(p.player)}" data-eid="${escapeHtml(p.event_id || "")}" data-market="${escapeHtml(p.market || "")}" data-side="Over">${escapeHtml(p.player)}${posTag(p)}</button></div>
           <div class="game"><span class="sport-tag ${escapeHtml(String(p.sport || "").toLowerCase())}">${escapeHtml(p.sport || "")}</span> ${escapeHtml(matchup(p))}</div></td>
         <td>${escapeHtml(p.stat)}</td>
         <td class="line-num">${p.line ?? ""}</td>
-        <td><div class="arb-leg-cell"><div class="arb-leg-top">${om ? bookMark(om, "sm") : ""} ${american(rv.overPrice)}</div>${overActs ? `<div class="arb-leg-actions">${overActs}</div>` : ""}</div></td>
-        <td><div class="arb-leg-cell"><div class="arb-leg-top">${um ? bookMark(um, "sm") : ""} ${american(rv.underPrice)}</div>${underActs ? `<div class="arb-leg-actions">${underActs}</div>` : ""}</div></td>
+        <td><div class="arb-leg-cell"><div class="arb-leg-top">${om ? bookMark(om, "sm") : ""} <b>${american(rv.overPrice)}</b>${exchangeCentsHtml(p.over.book, rv.overPrice, rv.overCents)}</div>${overActs ? `<div class="arb-leg-actions">${overActs}</div>` : ""}</div></td>
+        <td><div class="arb-leg-cell"><div class="arb-leg-top">${um ? bookMark(um, "sm") : ""} <b>${american(rv.underPrice)}</b>${exchangeCentsHtml(p.under.book, rv.underPrice, rv.underCents)}</div>${underActs ? `<div class="arb-leg-actions">${underActs}</div>` : ""}</div></td>
         <td><span class="${arbCls}">${rv.arbVal}%</span>${rv.statusHtml}${chkBtn ? `<div style="margin-top:3px">${chkBtn}</div>` : ""}</td>
         <td class="arb-stake-td">$${overDol.toFixed(2)}</td>
         <td class="arb-stake-td">$${underDol.toFixed(2)}</td>
@@ -9356,7 +9592,7 @@ function render(full) {
               const chkBtn = rv.hasLiveCheck
                 ? `<button type="button" class="ex-mini-btn live-chk" data-arb-verify="${escapeHtml(p._arbKey)}">Check live</button>`
                 : "";
-              return `<article class="pcard ${rv.arbVal > 0 ? "up" : "down"}">
+              return `<article class="pcard ${rv.arbVal > 0 ? "up" : "down"}${rv.isGone ? " arb-gone" : ""}">
                 <div class="pcard-top">
                   ${headshotTag(p.headshot)}
                   <div class="pcard-id">
@@ -9372,11 +9608,11 @@ function render(full) {
                 <div class="pcard-legs">
                   <div class="pcard-leg">
                     <span class="pcard-leg-l">${sideTag("Over")} ${om ? bookMark(om, "sm") + " " + escapeHtml(om.name) : escapeHtml(p.over.book)}</span>
-                    <span class="pcard-leg-r"><b>${american(rv.overPrice)}</b><span class="arb-leg-stake">Bet $${overDol.toFixed(2)}</span>${overActs}</span>
+                    <span class="pcard-leg-r"><b>${american(rv.overPrice)}</b>${exchangeCentsHtml(p.over.book, rv.overPrice, rv.overCents)}<span class="arb-leg-stake">Bet $${overDol.toFixed(2)}</span>${overActs}</span>
                   </div>
                   <div class="pcard-leg">
                     <span class="pcard-leg-l">${sideTag("Under")} ${um ? bookMark(um, "sm") + " " + escapeHtml(um.name) : escapeHtml(p.under.book)}</span>
-                    <span class="pcard-leg-r"><b>${american(rv.underPrice)}</b><span class="arb-leg-stake">Bet $${underDol.toFixed(2)}</span>${underActs}</span>
+                    <span class="pcard-leg-r"><b>${american(rv.underPrice)}</b>${exchangeCentsHtml(p.under.book, rv.underPrice, rv.underCents)}<span class="arb-leg-stake">Bet $${underDol.toFixed(2)}</span>${underActs}</span>
                   </div>
                 </div>
               </article>`;
@@ -9739,9 +9975,9 @@ function mobilePickHtml(top, opts = {}) {
     <button type="button" class="mpick-head" ${attrs} aria-label="Open ${escapeHtml(top.player)}">${headshotTag(top.headshot)}</button>
     <div class="mpick-main">
       <div class="mpick-first"><button type="button" class="player-btn mpick-name" ${attrs} title="${escapeHtml(top.player)} · ${escapeHtml(matchup(top) || "")} · ${escapeHtml(fmtWhen(top.commence_time))}">${escapeHtml(top.player)}</button>${book}</div>
-      <button type="button" class="mpick-play" ${attrs}>${sideTag(top.side)}<b>${escapeHtml(String(line))}</b><span class="mpick-stat">${escapeHtml(top.stat || "")}</span></button>
+      <button type="button" class="mpick-play" ${attrs}>${sideTag(top.side)}<b>${escapeHtml(String(line))}</b>${movePillHtml(top, shown.price, { compact: true })}<span class="mpick-stat">${escapeHtml(top.stat || "")}</span></button>
     </div>
-    <div class="mpick-score"><b class="${edgeClass(e)}" title="Edge">${e == null ? "—" : (e > 0 ? "+" : "") + Number(e).toFixed(1)}</b><small>${h != null ? Number(h).toFixed(1) + "% " + (opts.fair !== undefined ? "fair" : "hit") : "—"}</small></div>
+    <div class="mpick-score" title="${escapeHtml(SHARP_FAIR_TOOLTIP)}"><b class="${edgeClass(e)}">${e == null ? "—" : (e > 0 ? "+" : "") + Number(e).toFixed(1)}</b><small>${h != null ? Number(h).toFixed(1) + "% " + (opts.fair !== undefined ? "fair" : "hit") : "—"}</small></div>
     <div class="mpick-actions">${slip}<span title="Save to My Bets">${likeButton(pickFromRow(top, offer), "cell")}</span></div>
   </article>`;
 }
@@ -12282,6 +12518,7 @@ async function loadData(opts = {}) {
       },
     };
     bootMark("slate");
+    recordLineSnapshots(state.data);
     repairMismatchedPpRows(state.data.props || []);
     stripZeroLineOffers(state.data.props || []);
     state.liveProps = (state.data.props || []).filter((r) => !hasStarted(r.commence_time));
@@ -12805,21 +13042,165 @@ document.addEventListener("input", (e) => {
 
 /* -------- INLINE MOVEMENT PILLS & MOVERS TAB -------- */
 
-function movePillHtml(r) {
-  if (!r) return "";
+// Rolling 2-hour localStorage line/price snapshot history for ~1h movement arrows
+const LINE_HIST_KEY = "ev_line_hist_v1";
+const LINE_HIST_TTL_MS = 2 * 60 * 60 * 1000;
+const LINE_HIST_MIN_GAP_MS = 5 * 60 * 1000;
+const LINE_HIST_MAX_SNAPS = 8;
+let _lineHistCache = null;
+
+function readLineHist() {
+  if (_lineHistCache) return _lineHistCache;
+  try {
+    const raw = localStorage.getItem(LINE_HIST_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    _lineHistCache = parsed && typeof parsed === "object" ? parsed : {};
+  } catch (_) {
+    _lineHistCache = {};
+  }
+  return _lineHistCache;
+}
+
+function saveLineHist(store) {
+  _lineHistCache = store;
+  try { localStorage.setItem(LINE_HIST_KEY, JSON.stringify(store)); } catch (_) {}
+}
+
+function lineHistKey(r) {
+  return `${nameKey(r.player)}|${r.stat || ""}|${r.side || ""}`;
+}
+
+function rowBestPriceForHist(r) {
+  const b = r?.best;
+  if (b && b.price != null && Number.isFinite(Number(b.price))) return Math.round(Number(b.price));
+  const books = r?.books || {};
+  for (const k of ["pinnacle", "novig", "prophetx", "draftkings", "fanduel", "betmgm", "williamhill_us"]) {
+    const px = Number(books[k]?.price);
+    if (Number.isFinite(px) && Math.abs(px) >= 100) return Math.round(px);
+  }
+  for (const v of Object.values(books)) {
+    const px = Number(v?.price);
+    if (Number.isFinite(px) && Math.abs(px) >= 100) return Math.round(px);
+  }
+  return null;
+}
+
+function recordLineSnapshots(data) {
+  const props = data?.props;
+  if (!Array.isArray(props) || !props.length) return;
+  const now = Date.now();
+  const store = readLineHist();
+  const bySport = new Map();
+  for (let i = 0; i < props.length; i++) {
+    const r = props[i];
+    if (!r || !r.player || r.line == null) continue;
+    const sp = String(r.sport || data.sport || "ALL").toUpperCase();
+    let arr = bySport.get(sp);
+    if (!arr) { arr = []; bySport.set(sp, arr); }
+    if (arr.length < 1200) arr.push(r);
+  }
+  let changed = false;
+  bySport.forEach((rows, sp) => {
+    const prev = Array.isArray(store[sp]) ? store[sp].filter((s) => s && now - s.t <= LINE_HIST_TTL_MS) : [];
+    const last = prev[prev.length - 1];
+    if (last && now - last.t < LINE_HIST_MIN_GAP_MS) {
+      if (prev.length !== (store[sp]?.length || 0)) { store[sp] = prev; changed = true; }
+      return;
+    }
+    const m = {};
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      const ln = Number(r.line);
+      if (!Number.isFinite(ln)) continue;
+      const px = rowBestPriceForHist(r);
+      m[lineHistKey(r)] = px != null ? [ln, px] : [ln];
+    }
+    prev.push({ t: now, m });
+    store[sp] = prev.slice(-LINE_HIST_MAX_SNAPS);
+    changed = true;
+  });
+  if (changed) saveLineHist(store);
+}
+
+function rowLineMove(r, offerPrice) {
+  if (!r) return null;
+  const side = String(r.side || "").toLowerCase();
+  const isUnder = side === "under" || side === "no";
+  const curLine = Number(displayLine(r) ?? r.line);
+  const curPx = offerPrice != null && Number.isFinite(Number(offerPrice)) ? Math.round(Number(offerPrice)) : rowBestPriceForHist(r);
+
+  // 1. Check local rolling 2-hour snapshots (targeting ~60m ago)
+  const sp = String(r.sport || state.data?.sport || "ALL").toUpperCase();
+  const snaps = readLineHist()[sp];
+  if (Array.isArray(snaps) && snaps.length >= 1 && Number.isFinite(curLine)) {
+    const now = Date.now();
+    const key = lineHistKey(r);
+    let bestSnap = null;
+    let bestScore = Infinity;
+    for (let i = 0; i < snaps.length; i++) {
+      const s = snaps[i];
+      const ageMin = (now - s.t) / 60000;
+      if (ageMin < 2 || ageMin > 125) continue;
+      if (!s.m || !s.m[key]) continue;
+      const score = Math.abs(ageMin - 60);
+      if (score < bestScore) { bestScore = score; bestSnap = { s, ageMin, val: s.m[key] }; }
+    }
+    if (bestSnap) {
+      const [oldLine, oldPx] = bestSnap.val;
+      const dl = +(curLine - Number(oldLine)).toFixed(1);
+      const hasLineMove = Number.isFinite(dl) && Math.abs(dl) >= 0.25;
+      let hasPriceMove = false;
+      let pxShortened = false;
+      if (oldPx != null && curPx != null && oldPx !== curPx) {
+        const oip = bookImplied(oldPx);
+        const cip = bookImplied(curPx);
+        if (oip != null && cip != null && (Math.abs(cip - oip) >= 1.5 || Math.abs(curPx - oldPx) >= 10)) {
+          hasPriceMove = true;
+          pxShortened = cip > oip;
+        }
+      }
+      if (hasLineMove || hasPriceMove) {
+        const mins = Math.max(1, Math.round(bestSnap.ageMin));
+        const ageTxt = mins >= 60 ? `~${(mins / 60).toFixed(1).replace(/\.0$/, "")}h ago` : `~${mins}m ago`;
+        const favorable = hasLineMove ? (isUnder ? dl < 0 : dl > 0) : pxShortened;
+        const dirTxt = favorable ? `steam with ${r.side || "pick"}` : `moved against ${r.side || "pick"}`;
+        if (hasLineMove) {
+          const arrow = dl > 0 ? "▲" : "▼";
+          const label = `${arrow} ${Math.abs(dl)}`;
+          const tip = `Line ${oldLine} → ${curLine} (${ageTxt}) · ${dirTxt}${hasPriceMove ? ` · Price ${american(oldPx)} → ${american(curPx)}` : ""}`;
+          return { label, cls: favorable ? "mv-for" : "mv-against", tip };
+        }
+        const label = `${american(oldPx)} → ${american(curPx)}`;
+        const tip = `Price ${american(oldPx)} → ${american(curPx)} (${ageTxt}) · ${dirTxt}`;
+        return { label, cls: favorable ? "mv-for" : "mv-against", tip };
+      }
+    }
+  }
+
+  // 2. Fallback: server-side open-to-now line delta (r.dl / r.ol)
   const dl = Number(r.dl);
   if (Number.isFinite(dl) && Math.abs(dl) >= 0.25) {
-    const up = dl > 0;
-    const cls = up ? "mv-up" : "mv-dn";
-    const arrow = up ? "↗" : "↘";
-    const sign = up ? "+" : "";
-    const tip = r.ol != null ? `Opened at ${r.ol}` : "Line moved since open";
-    return `<span class="move-pill ${cls}" title="${escapeHtml(tip)}">${arrow} ${sign}${dl}</span>`;
+    const favorable = isUnder ? dl < 0 : dl > 0;
+    const arrow = dl > 0 ? "▲" : "▼";
+    const dirTxt = favorable ? `steam with ${r.side || "pick"}` : `moved against ${r.side || "pick"}`;
+    const tip = r.ol != null ? `Line ${r.ol} → ${curLine} (since open) · ${dirTxt}` : `Line moved ${dl > 0 ? "+" : ""}${dl} since open · ${dirTxt}`;
+    return { label: `${arrow} ${Math.abs(dl)}`, cls: favorable ? "mv-for" : "mv-against", tip };
   }
-  const de = Number(r.de);
-  if (Number.isFinite(de) && de >= 1.0) {
-    const tip = r.oe != null ? `Edge opened at ${r.oe >= 0 ? "+" : ""}${r.oe}` : "Edge rising";
-    return `<span class="move-pill mv-ev" title="${escapeHtml(tip)}">⚡ +${de.toFixed(1)} EV</span>`;
+  return null;
+}
+
+function movePillHtml(r, offerPrice, opts = {}) {
+  if (!r) return "";
+  const mv = rowLineMove(r, offerPrice);
+  if (mv) {
+    return `<span class="move-pill ${mv.cls}${opts.compact ? " compact" : ""}" title="${escapeHtml(mv.tip)}">${escapeHtml(mv.label)}</span>`;
+  }
+  if (!opts.compact) {
+    const de = Number(r.de);
+    if (Number.isFinite(de) && de >= 1.0) {
+      const tip = r.oe != null ? `Edge opened at ${r.oe >= 0 ? "+" : ""}${r.oe}` : "Edge rising";
+      return `<span class="move-pill mv-ev" title="${escapeHtml(tip)}">⚡ +${de.toFixed(1)} EV</span>`;
+    }
   }
   return "";
 }
