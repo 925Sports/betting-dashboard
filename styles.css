@@ -4575,3 +4575,79 @@ body.video-mode .vm-slip { display: block; }
 .slip-leg-links .bet-link-btn {
   margin-top: 0;
 }
+
+/* ---- Compact mobile picks list ---- */
+@media (max-width: 800px) {
+  #cardGrid.mpicks-list {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 5px;
+    margin-top: 4px;
+  }
+  #cardGrid.mpicks-list > .mpick {
+    display: grid;
+    grid-template-columns: 34px minmax(0, 1fr) 49px 43px;
+    align-items: center;
+    gap: 5px;
+    padding: 6px 6px 6px 8px;
+    border-radius: 9px;
+    width: 100%;
+    box-sizing: border-box;
+  }
+  #cardGrid.mpicks-list .mpick .headshot { width: 34px; height: 34px; display: block; object-fit: cover; }
+  #cardGrid .mpick-head, #cardGrid .mpick-play {
+    background: none; border: 0; padding: 0; margin: 0;
+    color: inherit; font: inherit; cursor: pointer; text-align: left;
+  }
+  #cardGrid .mpick-main { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+  #cardGrid .mpick-first { display: flex; align-items: center; justify-content: space-between; gap: 5px; min-width: 0; }
+  #cardGrid .mpick-name { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 750; line-height: 17px; }
+  #cardGrid .mpick-book { display: inline-flex; align-items: center; gap: 3px; flex: 0 0 auto; font-size: 11px; line-height: 17px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  #cardGrid .mpick-book .book-logo { width: 17px; height: 17px; flex: 0 0 17px; box-sizing: border-box; }
+  #cardGrid .mpick-book .book-mark { width: auto; min-width: 17px; height: 17px; font-size: 8px; padding: 0 2px; }
+  #cardGrid .mpick-book b { font-weight: 650; color: #c5d0e0; }
+  #cardGrid .mpick-book small { color: var(--muted); font-size: 10px; }
+  #cardGrid .mpick-play { display: flex; align-items: center; gap: 4px; min-width: 0; width: 100%; font-size: 12px; line-height: 17px; white-space: nowrap; }
+  #cardGrid .mpick-play .tag { margin: 0; padding: 0 4px; border-radius: 4px; font-size: 10px; line-height: 15px; }
+  #cardGrid .mpick-stat { overflow: hidden; text-overflow: ellipsis; color: #c5d0e0; min-width: 0; }
+  #cardGrid .mpick-score { display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 0; }
+  #cardGrid .mpick-score b { font-size: 12px; line-height: 16px; padding: 0 3px; min-width: 0; }
+  #cardGrid .mpick-score small { color: var(--muted); font-size: 9.5px; line-height: 12px; white-space: nowrap; }
+  #cardGrid .mpick-actions { display: flex; flex-direction: column; align-items: stretch; gap: 4px; }
+  #cardGrid .mpick-actions > span { display: flex; }
+  #cardGrid .mpick-actions .slip-add,
+  #cardGrid .mpick-actions .like-line {
+    width: 100%; margin: 0; padding: 1px 0; min-height: 20px;
+    font-size: 10px; line-height: 16px; white-space: nowrap; text-align: center;
+  }
+  /* Arbitrage and middles retain both legs and their existing controls. */
+  #cardGrid.mpicks-list > .mpick-pair {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 5px;
+    padding: 8px 9px;
+    border-radius: 9px;
+    width: 100%;
+    box-sizing: border-box;
+  }
+  #cardGrid.mpicks-list > .mpick-pair .headshot { width: 30px; height: 30px; flex-basis: 30px; }
+  #cardGrid.mpicks-list > .mpick-pair .pcard-top { gap: 7px; }
+  #cardGrid.mpicks-list > .mpick-pair .pcard-name { font-size: 13px; }
+  #cardGrid.mpicks-list > .mpick-pair .pcard-sub { font-size: 10.5px; margin: 0; }
+  #cardGrid.mpicks-list > .mpick-pair .pcard-hero { padding: 5px 8px; border-radius: 7px; }
+  #cardGrid.mpicks-list > .mpick-pair .pcard-num { font-size: 15px; letter-spacing: 0; }
+  #cardGrid.mpicks-list > .mpick-pair .pcard-stat { font-size: 12px; margin: 0; }
+  #cardGrid.mpicks-list > .mpick-pair .pcard-play > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px; }
+  #cardGrid.mpicks-list > .mpick-pair .pcard-score b { font-size: 13px; }
+  #cardGrid.mpicks-list > .mpick-pair .pcard-score span { font-size: 10px; }
+  #cardGrid.mpicks-list > .mpick-pair .pcard-legs { gap: 3px; }
+  #cardGrid.mpicks-list > .mpick-pair .pcard-leg { padding: 2px 0; font-size: 11px; flex-wrap: wrap; }
+}
+@media (min-width: 641px) and (max-width: 800px) {
+  #cardGrid.mpicks-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 380px) {
+  #cardGrid.mpicks-list > .mpick { grid-template-columns: 30px minmax(0, 1fr) 47px 40px; gap: 4px; padding-left: 6px; padding-right: 4px; }
+  #cardGrid.mpicks-list .mpick .headshot { width: 30px; height: 30px; flex-basis: 30px; }
+  #cardGrid .mpick-book { gap: 2px; }
+}

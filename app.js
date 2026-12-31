@@ -23,7 +23,7 @@ const BOOKS = [
   { key: "novig", label: "NOV", name: "Novig", color: "#9B7DFF", dfs: false, on: true, exchange: true, logo: "https://play-lh.googleusercontent.com/q65mzlKmwoQiqMqwpamDZ12bgt1YpOc_nTH_N0waJ-6oOd1tUdMT8YGSdYsmEaTeIkdhTNC7hFDqq8T5OvAwi1I=w240-h480-rw" },
   { key: "betrivers", label: "RIV", name: "BetRivers", color: "#E23B3B", dfs: false, on: false, logo: "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRRUZHtfy1YTi8HJghX7jST2Z8b-cJTZokW7i2vONeU1A&s=10" },
   { key: "espnbet", label: "ESPN", name: "theScore Bet", color: "#1B4FA3", dfs: false, on: false, logo: "https://elitesportsny.com/app/uploads/2023/11/cgen-partner-icon-thescorebet-300x300-1.png" },
-  { key: "betparx", label: "PARX", name: "BetParx", color: "#2BB0A6", dfs: false, on: false, logo: "https://mma.prnewswire.com/media/1952755/betPARX_logo.jpg?p=facebook" },
+  { key: "betparx", label: "PARX", name: "BetParx", color: "#2BB0A6", dfs: false, on: false, logo: "./book-logos/betparx.png" },
   { key: "ballybet", label: "BAL", name: "Bally Bet", color: "#E6C200", dfs: false, on: false, logo: "https://assets.actionnetwork.com/261589_BallyBet.png" },
   { key: "betonlineag", label: "BOL", name: "BetOnline", color: "#3D7BFF", dfs: false, on: false, logo: "https://mma.prnewswire.com/media/2323695/betonline_logo.jpg?p=facebook" },
   { key: "prophetx", label: "PX", name: "ProphetX", color: "#4CC9F0", dfs: false, on: true, exchange: true, logo: "https://play-lh.googleusercontent.com/zeTZent4Try2Ck1Rl93lOPtLpO6y5jAZ6IZTid-x4eDA-k_sGX6PQAO8XoHL5cETPVnUxddoR_kHASzg6riBxQ" },
@@ -41,9 +41,9 @@ const BOOKS = [
   { key: "betus", label: "BUS", name: "BetUS", color: "#2E7D32", dfs: false, on: false, logo: "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRxDsdHZiNvjwjr9siD-voOquXBP8n4Gn1PnKGA7Nij9w&s" },
   { key: "fanatics", label: "FAN", name: "Fanatics", color: "#E1062A", dfs: false, on: false, logo: "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSSux_F3VXmZFaIhASk929Dlir6zaoojrqsQnny1bU_w7kr428BXiCWnv0&s=10" },
   { key: "mybookieag", label: "MB", name: "MyBookie", color: "#F5A623", dfs: false, on: false, logo: "https://play-lh.googleusercontent.com/4xoo_moz_ctNrvD9dwcZhUKBOxD6fJJlL1z6LBlRe1NvAS_Ga2ahPlJpY10nNVEtVZbvp7jpC6brEF6PCA6V" },
-  { key: "dabble", label: "DAB", name: "Dabble", color: "#7B61FF", dfs: true, on: false },
-  { key: "betr", label: "BETR", name: "Betr", color: "#00D084", dfs: true, on: false },
-  { key: "polymarket", label: "POLY", name: "Polymarket", color: "#2E5CFF", dfs: false, exchange: true, on: false },
+  { key: "dabble", label: "DAB", name: "Dabble", color: "#7B61FF", dfs: true, on: false, logo: "./book-logos/dabble.png" },
+  { key: "betr", label: "BETR", name: "Betr", color: "#00D084", dfs: true, on: false, logo: "./book-logos/betr.png" },
+  { key: "polymarket", label: "POLY", name: "Polymarket", color: "#2E5CFF", dfs: false, exchange: true, on: false, logo: "./book-logos/polymarket.png" },
 ];
 
 const PP_BE = { 2: 57.74, 3: 58.48, 4: 56.23, 5: 54.93, 6: 54.09 };
@@ -108,6 +108,65 @@ const FALLBACK_HEAD = "https://www.freeiconspng.com/uploads/--tie-user-users-wor
 const DEFAULT_ON = new Set(BOOKS.filter((b) => b.on).map((b) => b.key));
 const BOOK_BY_KEY = Object.fromEntries(BOOKS.map((b) => [b.key, b]));
 
+// Display-only logos for additional books; these do not change book filters or odds calculations.
+const EXTRA_BOOK_LOGOS = {
+  "betano": {"key": "betano", "label": "BET", "name": "Betano", "color": "#94a3b8", "logo": "./book-logos/betano.png"},
+  "betclic": {"key": "betclic", "label": "BET", "name": "Betclic", "color": "#94a3b8", "logo": "./book-logos/betclic.png"},
+  "betfair": {"key": "betfair", "label": "BET", "name": "Betfair", "color": "#94a3b8", "logo": "./book-logos/betfair.png"},
+  "betfred": {"key": "betfred", "label": "BET", "name": "Betfred", "color": "#94a3b8", "logo": "./book-logos/betfred.png"},
+  "betopenly": {"key": "betopenly", "label": "BET", "name": "BetOpenly", "color": "#94a3b8", "logo": "./book-logos/betopenly.png"},
+  "betright": {"key": "betright", "label": "BET", "name": "BetRight", "color": "#94a3b8", "logo": "./book-logos/betright.png"},
+  "betsson": {"key": "betsson", "label": "BET", "name": "Betsson", "color": "#94a3b8", "logo": "./book-logos/betsson.png"},
+  "betvictor": {"key": "betvictor", "label": "BET", "name": "BetVictor", "color": "#94a3b8", "logo": "./book-logos/betvictor.png"},
+  "betway": {"key": "betway", "label": "BET", "name": "Betway", "color": "#94a3b8", "logo": "./book-logos/betway.png"},
+  "betwhale": {"key": "betwhale", "label": "BET", "name": "BetWhale", "color": "#94a3b8", "logo": "./book-logos/betwhale.png"},
+  "boylesports": {"key": "boylesports", "label": "BOY", "name": "BoyleSports", "color": "#94a3b8", "logo": "./book-logos/boylesports.png"},
+  "casumo": {"key": "casumo", "label": "CAS", "name": "Casumo", "color": "#94a3b8", "logo": "./book-logos/casumo.png"},
+  "circasports": {"key": "circasports", "label": "CIR", "name": "Circa Sports", "color": "#94a3b8", "logo": "./book-logos/circasports.png"},
+  "codere": {"key": "codere", "label": "COD", "name": "Codere", "color": "#94a3b8", "logo": "./book-logos/codere.png"},
+  "coolbet": {"key": "coolbet", "label": "COO", "name": "Coolbet", "color": "#94a3b8", "logo": "./book-logos/coolbet.png"},
+  "coral": {"key": "coral", "label": "COR", "name": "Coral", "color": "#94a3b8", "logo": "./book-logos/coral.png"},
+  "courtside": {"key": "courtside", "label": "COU", "name": "Courtside", "color": "#94a3b8", "logo": "./book-logos/courtside.png"},
+  "everygame": {"key": "everygame", "label": "EVE", "name": "Everygame", "color": "#94a3b8", "logo": "./book-logos/everygame.png"},
+  "grosvenor": {"key": "grosvenor", "label": "GRO", "name": "Grosvenor", "color": "#94a3b8", "logo": "./book-logos/grosvenor.png"},
+  "gtbets": {"key": "gtbets", "label": "GTB", "name": "GTbets", "color": "#94a3b8", "logo": "./book-logos/gtbets.png"},
+  "leovegas": {"key": "leovegas", "label": "LEO", "name": "LeoVegas", "color": "#94a3b8", "logo": "./book-logos/leovegas.png"},
+  "limitless": {"key": "limitless", "label": "LIM", "name": "Limitless", "color": "#94a3b8", "logo": "./book-logos/limitless.png"},
+  "livescorebet": {"key": "livescorebet", "label": "LIV", "name": "LiveScore Bet", "color": "#94a3b8", "logo": "./book-logos/livescorebet.png"},
+  "marathonbet": {"key": "marathonbet", "label": "MAR", "name": "Marathonbet", "color": "#94a3b8", "logo": "./book-logos/marathonbet.png"},
+  "matchbook": {"key": "matchbook", "label": "MAT", "name": "Matchbook", "color": "#94a3b8", "logo": "./book-logos/matchbook.png"},
+  "neds": {"key": "neds", "label": "NED", "name": "Neds", "color": "#94a3b8", "logo": "./book-logos/neds.png"},
+  "nordicbet": {"key": "nordicbet", "label": "NOR", "name": "NordicBet", "color": "#94a3b8", "logo": "./book-logos/nordicbet.png"},
+  "onexbet": {"key": "onexbet", "label": "1XB", "name": "1xBet", "color": "#94a3b8", "logo": "./book-logos/onexbet.png"},
+  "paddypower": {"key": "paddypower", "label": "PAD", "name": "Paddy Power", "color": "#94a3b8", "logo": "./book-logos/paddypower.png"},
+  "parlayplay": {"key": "parlayplay", "label": "PAR", "name": "ParlayPlay", "color": "#94a3b8", "logo": "./book-logos/parlayplay.png"},
+  "picklebet": {"key": "picklebet", "label": "PIC", "name": "Picklebet", "color": "#94a3b8", "logo": "./book-logos/picklebet.png"},
+  "playup": {"key": "playup", "label": "PLA", "name": "PlayUp", "color": "#94a3b8", "logo": "./book-logos/playup.png"},
+  "pmu": {"key": "pmu", "label": "PMU", "name": "PMU", "color": "#94a3b8", "logo": "./book-logos/pmu.png"},
+  "skybet": {"key": "skybet", "label": "SKY", "name": "Sky Bet", "color": "#94a3b8", "logo": "./book-logos/skybet.png"},
+  "smarkets": {"key": "smarkets", "label": "SMA", "name": "Smarkets", "color": "#94a3b8", "logo": "./book-logos/smarkets.png"},
+  "sport888": {"key": "sport888", "label": "888", "name": "888sport", "color": "#94a3b8", "logo": "./book-logos/sport888.png"},
+  "swiftbet": {"key": "swiftbet", "label": "SWI", "name": "Swiftbet", "color": "#94a3b8", "logo": "./book-logos/swiftbet.png"},
+  "tab": {"key": "tab", "label": "TAB", "name": "TAB", "color": "#94a3b8", "logo": "./book-logos/tab.png"},
+  "tabtouch": {"key": "tabtouch", "label": "TAB", "name": "TABtouch", "color": "#94a3b8", "logo": "./book-logos/tabtouch.png"},
+  "tipico": {"key": "tipico", "label": "TIP", "name": "Tipico", "color": "#94a3b8", "logo": "./book-logos/tipico.png"},
+  "unibet": {"key": "unibet", "label": "UNI", "name": "Unibet", "color": "#94a3b8", "logo": "./book-logos/unibet.png"},
+  "virginbet": {"key": "virginbet", "label": "VIR", "name": "Virgin Bet", "color": "#94a3b8", "logo": "./book-logos/virginbet.png"},
+  "winamax": {"key": "winamax", "label": "WIN", "name": "Winamax", "color": "#94a3b8", "logo": "./book-logos/winamax.png"},
+};
+const EXTRA_BOOK_LOGO_ALIASES = {"betano_uk": "betano", "betclic_fr": "betclic", "betfair_ex_au": "betfair", "betfair_ex_eu": "betfair", "betfair_ex_uk": "betfair", "betfair_sb_uk": "betfair", "betfred_uk": "betfred", "codere_it": "codere", "leovegas_se": "leovegas", "picklebet_au": "picklebet", "pmu_fr": "pmu", "tipico_de": "tipico", "unibet_fr": "unibet", "unibet_nl": "unibet", "unibet_se": "unibet", "unibet_uk": "unibet", "winamax_de": "winamax", "winamax_fr": "winamax"};
+function extraBookMeta(key) {
+  const k = String(key || "");
+  if (Object.prototype.hasOwnProperty.call(BOOK_BY_KEY, k)) return BOOK_BY_KEY[k];
+  const c = typeof BOOK_ALIAS !== "undefined" ? canonBook(k) : k;
+  if (c && Object.prototype.hasOwnProperty.call(BOOK_BY_KEY, c)) return BOOK_BY_KEY[c];
+  const a = Object.prototype.hasOwnProperty.call(EXTRA_BOOK_LOGO_ALIASES, k) ? EXTRA_BOOK_LOGO_ALIASES[k] : k;
+  if (Object.prototype.hasOwnProperty.call(BOOK_BY_KEY, a)) return BOOK_BY_KEY[a];
+  return Object.prototype.hasOwnProperty.call(EXTRA_BOOK_LOGOS, a) ? EXTRA_BOOK_LOGOS[a] : null;
+}
+EXTRA_BOOK_LOGO_ALIASES.hardrockbet_oh = "hardrockbet";
+EXTRA_BOOK_LOGO_ALIASES.draftkings_predictions = "draftkings";
+
 const state = {
   data: null,
   intel: null,
@@ -136,7 +195,7 @@ const state = {
   arbVerifying: false,
   popupChartAll: false,
   layout: localStorage.getItem("ev_layout") || "table",
-  mobileCardMode: localStorage.getItem("ev_mobile_card_mode") === "list" ? "list" : "swipe",
+  mobileCardMode: readMobilePicksMode(),
   mobileCardIdx: 0,
   mobileBoardSig: "",
   popupKey: "",
@@ -4115,7 +4174,7 @@ function bestCell(row) {
   const b = row.best;
   if (!b) return `<td class="muted">—</td>`;
   const key = canonBook(b.book);
-  const meta = BOOK_BY_KEY[key];
+  const meta = extraBookMeta(key);
   const mark = meta ? bookMark(meta, "sm") : `<span class="muted">${escapeHtml(key)}</span>`;
   const betBtn = bookBetBtnHtml(row, key, { line: b.line });
   return `<td class="price"><div>${mark} ${american(b.price)}</div>${betBtn ? `<div>${betBtn}</div>` : ""}</td>`;
@@ -4686,7 +4745,8 @@ function bookBetBtnHtml(row, bookKey, opts) {
     text = mini ? "Game ↗" : `Open game at ${short}`;
     title = `Open game page on ${full}${hit.needsState ? " (select state)" : ""}`;
   }
-  const logo = !mini && meta ? bookMark(meta, "sm") : "";
+  const linkMeta = meta || extraBookMeta(canon);
+  const logo = !mini && linkMeta ? bookMark(linkMeta, "sm") : "";
   const cls = `bet-link-btn${isFallback ? " is-fallback" : ""}${mini ? " is-mini" : ""}`;
   const href = hit.needsState ? "#" : hit.url;
   const extra = hit.needsState
@@ -5103,7 +5163,7 @@ function renderCorrStacksHtml() {
       ? `<span class="corr-edge-pill">Avg ${avgEdge >= 0 ? "+" : ""}${avgEdge.toFixed(1)} · Sum ${sumEdge >= 0 ? "+" : ""}${sumEdge.toFixed(1)}</span>`
       : `<span class="corr-edge-pill">${st.legs.length} Legs</span>`;
     const legsHtml = st.legs.map((leg) => {
-      const bm = BOOK_BY_KEY[leg.bookKey];
+      const bm = extraBookMeta(leg.bookKey);
       const bTag = bm ? bookMark(bm, "sm") : (leg.book ? `<span class="gp-pill src">${escapeHtml(leg.book)}</span>` : "");
       const edgeTxt = Number.isFinite(Number(leg.edge))
         ? `<span class="${edgeClass(Number(leg.edge))}">${Number(leg.edge) >= 0 ? "+" : ""}${Number(leg.edge).toFixed(1)}</span>`
@@ -5202,7 +5262,7 @@ function slipZoomCorrHtml(st) {
     ? `<div class="sz-summary ${avgEdge >= 0 ? "pos" : "neg"}"><span>Avg Edge</span><b>${avgEdge >= 0 ? "+" : ""}${avgEdge.toFixed(1)}</b><i></i><span>Sum</span><b>${sumEdge >= 0 ? "+" : ""}${sumEdge.toFixed(1)}</b></div>`
     : `<div class="sz-summary"><b>${st.legs.length}</b><span>Legs</span></div>`;
   const legsHtml = st.legs.map((leg, i) => {
-    const bm = BOOK_BY_KEY[leg.bookKey];
+    const bm = extraBookMeta(leg.bookKey);
     const bTag = bm ? bookMark(bm) : (leg.book ? `<span class="gp-pill src">${escapeHtml(leg.book)}</span>` : "");
     let valPill = "";
     if (Number.isFinite(Number(leg.edge))) {
@@ -6412,7 +6472,7 @@ function previewBestMarkets(rows) {
   const bestArb = [...arbByKey.values()].sort((a, b) => b.p.arb - a.p.arb).slice(0, 6);
 
   const renderRow = (x) => {
-    const bm = BOOK_BY_KEY[x.book];
+    const bm = extraBookMeta(x.book);
     const bLabel = bm ? bm.name : String(x.book || "").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
     const bBadge = bm ? bookMark(bm, "sm") : `<span class="gp-pill src">${escapeHtml(bLabel)}</span>`;
     const leg = gpLegFromRow(x.r, { line: x.line, side: x.r.side, bookKey: x.book, book: bLabel, price: x.priceTxt || null, edge: x.edge });
@@ -6446,8 +6506,8 @@ function previewBestMarkets(rows) {
   };
 
   const renderArb = ({ p, tag }) => {
-    const om = BOOK_BY_KEY[p.over.book];
-    const um = BOOK_BY_KEY[p.under.book];
+    const om = extraBookMeta(p.over.book);
+    const um = extraBookMeta(p.under.book);
     return `<div class="gp-arb-row">
       <div class="gp-arb-top">
         <div class="gp-market-left">
@@ -6687,7 +6747,7 @@ function bestGameBook(books, market, side, targetLine) {
 }
 
 function marketSideCard(label, best, hot, kalshiM, share, marketWord) {
-  const meta = best ? BOOK_BY_KEY[best.book] : null;
+  const meta = best ? extraBookMeta(best.book) : null;
   const book = best
     ? `${meta ? `${bookMark(meta, "sm")} ` : ""}${escapeHtml(meta?.name || best.book)} <b>${american(best.price)}</b>`
     : `<span class="muted">No price</span>`;
@@ -8907,7 +8967,7 @@ function renderBets() {
 
 function betCardHtml(p, i) {
   const sideClass = p.side === "Over" || p.side === "Yes" ? "over" : "under";
-  const meta = BOOK_BY_KEY[p.bookKey];
+  const meta = extraBookMeta(p.bookKey);
   return `<article class="bet-card" data-player="${escapeHtml(p.player)}" data-eid="${escapeHtml(p.event_id || "")}" data-market="${escapeHtml(p.market || "")}" data-side="${escapeHtml(p.side || "")}">
     <div class="who">${headshotTag(p.headshot)}<span>${escapeHtml(p.player)}</span></div>
     <div class="play"><span class="tag ${sideClass}">${escapeHtml(p.side || "")}</span><span class="num">${p.line ?? ""}</span></div>
@@ -9148,7 +9208,7 @@ function render(full) {
     $("empty").textContent = "No book is beating the market right now.";
     $("headrow").innerHTML = `<th>Player</th><th>Stat</th><th>Line</th><th>Book</th><th>Price</th><th>Fair</th><th>Edge</th>`;
     $("tbody").innerHTML = hits.slice(0, 200).map(({ r, best }) => {
-      const meta = BOOK_BY_KEY[best.book];
+      const meta = extraBookMeta(best.book);
       return `<tr>
         <td><div class="player-row">${headshotTag(r.headshot)}<button type="button" class="player-btn" data-player="${escapeHtml(r.player)}" data-eid="${escapeHtml(r.event_id || "")}" data-market="${escapeHtml(r.market || "")}" data-side="${escapeHtml(r.side)}">${escapeHtml(r.player)}${posTag(r)}</button></div>
           <div class="game"><span class="sport-tag ${escapeHtml(String(r.sport || "").toLowerCase())}">${escapeHtml(r.sport || "")}</span> ${escapeHtml(matchup(r))}</div></td>
@@ -9165,8 +9225,9 @@ function render(full) {
       if (grid) {
         grid.innerHTML = hits.length
           ? hits.slice(0, 80).map(({ r, best }) => {
-              const meta = BOOK_BY_KEY[best.book];
+              const meta = extraBookMeta(best.book);
               const pick = pickFromRow(r, { bookKey: best.book, line: r.line, price: best.price });
+              if (isMobilePicksList()) return mobilePickHtml(r, { offer: { bookKey: best.book, line: r.line, price: best.price }, edge: best.edge, fair: best.fair });
               return `<article class="pcard up">
                 <div class="pcard-top">
                   ${headshotTag(r.headshot)}
@@ -9253,8 +9314,8 @@ function render(full) {
       : `No ${deskName} arbitrage pairs right now. Over and under have to be different books at the exact same line.`;
     $("headrow").innerHTML = `<th>Player</th><th>Stat</th><th>Line</th><th>Over</th><th>Under</th><th>Arb</th><th>$ on Over</th><th>$ on Under</th><th>Profit</th>`;
     $("tbody").innerHTML = pairs.slice(0, 100).map((p) => {
-      const om = BOOK_BY_KEY[p.over.book];
-      const um = BOOK_BY_KEY[p.under.book];
+      const om = extraBookMeta(p.over.book);
+      const um = extraBookMeta(p.under.book);
       const rv = resolvePair(p);
       const overDol = +(stake * rv.overStake / 100).toFixed(2);
       const underDol = +(stake * rv.underStake / 100).toFixed(2);
@@ -9283,8 +9344,8 @@ function render(full) {
       if (grid) {
         grid.innerHTML = pairs.length
           ? pairs.slice(0, 80).map((p) => {
-              const om = BOOK_BY_KEY[p.over.book];
-              const um = BOOK_BY_KEY[p.under.book];
+              const om = extraBookMeta(p.over.book);
+              const um = extraBookMeta(p.under.book);
               const rv = resolvePair(p);
               const overDol = +(stake * rv.overStake / 100).toFixed(2);
               const underDol = +(stake * rv.underStake / 100).toFixed(2);
@@ -9338,7 +9399,7 @@ function render(full) {
       const row = which === "over" ? (m.overRow || offer.rows[0]) : (m.underRow || offer.rows[0]);
       const side = which === "over" ? "Over" : "Under";
       const edge = which === "over" ? m.overEdge : m.underEdge;
-      const meta = BOOK_BY_KEY[offer.book];
+      const meta = extraBookMeta(offer.book);
       const hot = m.better === which;
       const betLine = offer.converted ? offer.raw : offer.line;
       const pick = pickFromRow(
@@ -9383,8 +9444,8 @@ function render(full) {
         const edgeTxt = (n) => n == null ? "—" : (n > 0 ? "+" : "") + n.toFixed(1);
         grid.innerHTML = hits.length
           ? hits.slice(0, 80).map((m) => {
-              const om = BOOK_BY_KEY[m.low.book];
-              const um = BOOK_BY_KEY[m.high.book];
+              const om = extraBookMeta(m.low.book);
+              const um = extraBookMeta(m.high.book);
               const openWhich = m.better === "under" ? "under" : "over";
               const openOffer = openWhich === "over" ? m.low : m.high;
               const openSide = openWhich === "over" ? "Over" : "Under";
@@ -9501,6 +9562,15 @@ function render(full) {
   }).join("");
 }
 
+function readMobilePicksMode() {
+  try { return localStorage.getItem("ev_mobile_picks_view") === "cards" ? "swipe" : "list"; }
+  catch (_) { return "list"; }
+}
+
+function isMobilePicksList() {
+  return isMobileViewport() && state.mobileCardMode === "list";
+}
+
 function isMobileViewport() {
   return window.innerWidth <= 800;
 }
@@ -9541,7 +9611,12 @@ function syncMobileCardDeck(animDir) {
   if (!grid) return;
 
   const mobile = isMobileViewport() && state.section === "props" && effectiveLayout() === "cards";
+  if (mobile && state.mobileCardMode === "list") grid.classList.add("mpicks-list");
+  else if (grid.classList.contains("mpicks-list")) grid.classList.remove("mpicks-list");
   const cards = [...grid.querySelectorAll(":scope > .pcard")];
+  if (mobile && state.mobileCardMode === "list" && ["arb", "middles"].includes(state.view)) {
+    cards.forEach((c) => c.classList.add("mpick-pair"));
+  }
   const total = cards.length;
 
   const sig = currentBoardSignature();
@@ -9578,7 +9653,7 @@ function syncMobileCardDeck(animDir) {
   if (pos) {
     pos.innerHTML = swipe
       ? `<b>#${state.mobileCardIdx + 1}</b> of ${total}`
-      : `<b>${total}</b> card${total === 1 ? "" : "s"}`;
+      : `<b>${total}</b> pick${total === 1 ? "" : "s"}`;
   }
 
   if (!swipe) {
@@ -9623,8 +9698,52 @@ function syncMobileCardDeck(animDir) {
 
 function setMobileCardMode(mode) {
   state.mobileCardMode = mode === "list" ? "list" : "swipe";
-  localStorage.setItem("ev_mobile_card_mode", state.mobileCardMode);
-  syncMobileCardDeck();
+  try { localStorage.setItem("ev_mobile_picks_view", state.mobileCardMode === "list" ? "list" : "cards"); } catch (_) {}
+  if (isMobileViewport() && state.section === "props") render();
+  else syncMobileCardDeck();
+}
+
+function mobilePickHtml(top, opts = {}) {
+  const offer = opts.offer || viewOffer(top);
+  let shown = offer;
+  if (!opts.offer && offer.bookKey === "board") {
+    const best = top.best;
+    if (best && best.book) {
+      shown = { bookKey: canonBook(best.book), line: best.line ?? top.line, price: best.price };
+    } else {
+      const bb = bestBookEdge(top);
+      if (bb) shown = { bookKey: canonBook(bb.book), line: top.line, price: bb.price };
+    }
+  }
+  const key = shown.bookKey && shown.bookKey !== "board" ? canonBook(shown.bookKey) : "";
+  const meta = key ? (BOOK_BY_KEY[key] || extraBookMeta(key)) : null;
+  const e = opts.edge !== undefined ? opts.edge : rowEdge(top);
+  const line = opts.offer ? (top.line ?? "—") : (displayLine(top) ?? "—");
+  const h = opts.fair !== undefined ? opts.fair : hitPct(top);
+  const attrs = `data-player="${escapeHtml(top.player)}" data-eid="${escapeHtml(top.event_id || "")}" data-market="${escapeHtml(top.market || "")}" data-side="${escapeHtml(top.side)}" data-line="${escapeHtml(String(line === "—" ? (top.line ?? "") : line))}"` + (opts.offer ? ` data-book="${escapeHtml(offer.bookKey || "")}"` : "");
+  let price = shown.price != null && shown.price !== "" ? american(shown.price) : "";
+  if (key === "kalshi" && !opts.offer) {
+    const k = kalshiOffer(top);
+    if (k?.cents != null) price = k.cents + "¢";
+  }
+  const shownLine = shown.line;
+  const differentLine = key && shown !== offer && shownLine != null && Number.isFinite(Number(shownLine)) && Number.isFinite(Number(line)) && Number(shownLine) !== Number(line);
+  const book = key
+    ? `<span class="mpick-book" title="${escapeHtml(meta?.name || key)}">${meta ? bookMark(meta, "sm") : "<span>" + escapeHtml(key) + "</span>"}<b>${escapeHtml(price || meta?.label || key)}</b>${differentLine ? "<small>@ " + escapeHtml(String(shownLine)) + "</small>" : ""}</span>`
+    : '<span class="mpick-book muted">—</span>';
+  const slip = top.dfs?.prizepicks
+    ? `<button type="button" class="slip-add" aria-label="Add ${escapeHtml(top.player)} to slip" title="Add to slip" data-eid="${escapeHtml(top.event_id || "")}" data-player="${escapeHtml(top.player)}" data-stat="${escapeHtml(top.stat)}" data-line="${top.line ?? ""}" data-side="${escapeHtml(top.side)}">+ slip</button>`
+    : "";
+  const tone = e == null ? "" : e >= 0 ? "up" : "down";
+  return `<article class="pcard mpick ${tone}">
+    <button type="button" class="mpick-head" ${attrs} aria-label="Open ${escapeHtml(top.player)}">${headshotTag(top.headshot)}</button>
+    <div class="mpick-main">
+      <div class="mpick-first"><button type="button" class="player-btn mpick-name" ${attrs} title="${escapeHtml(top.player)} · ${escapeHtml(matchup(top) || "")} · ${escapeHtml(fmtWhen(top.commence_time))}">${escapeHtml(top.player)}</button>${book}</div>
+      <button type="button" class="mpick-play" ${attrs}>${sideTag(top.side)}<b>${escapeHtml(String(line))}</b><span class="mpick-stat">${escapeHtml(top.stat || "")}</span></button>
+    </div>
+    <div class="mpick-score"><b class="${edgeClass(e)}" title="Edge">${e == null ? "—" : (e > 0 ? "+" : "") + Number(e).toFixed(1)}</b><small>${h != null ? Number(h).toFixed(1) + "% " + (opts.fair !== undefined ? "fair" : "hit") : "—"}</small></div>
+    <div class="mpick-actions">${slip}<span title="Save to My Bets">${likeButton(pickFromRow(top, offer), "cell")}</span></div>
+  </article>`;
 }
 
 function stepMobileCard(delta) {
@@ -9657,6 +9776,7 @@ function playerCards(rows) {
     ? (b.vol - a.vol) || ((b.best ?? -99) - (a.best ?? -99))
     : (b.best ?? -99) - (a.best ?? -99));
   syncSortIndicators();
+  if (isMobilePicksList()) return cards.slice(0, 80).map(({ list }) => mobilePickHtml(list[0])).join("");
   return cards.slice(0, 80).map(({ list }) => {
     const top = list[0];
     const topEdge = rowEdge(top);
@@ -9822,7 +9942,7 @@ $("mcardNext")?.addEventListener("click", () => stepMobileCard(1));
 $("cardGrid")?.addEventListener("click", (e) => {
   if (mobileJustSwiped) return;
   if (handleBoardActionClick(e)) return;
-  const line = e.target.closest(".pline, .player-btn, .pcard-hero");
+  const line = e.target.closest(".pline, .player-btn, .pcard-hero, .mpick-head, .mpick-play");
   if (!line?.dataset.player) return;
   capturePopupListFromEl(line);
   openPlayerPopup(line.dataset.player, line.dataset.eid || "", line.dataset.market || "", line.dataset.side || "", line.dataset.line || "", line.dataset.book || "");
@@ -10614,7 +10734,7 @@ function lineBoardHtml(rows, focus) {
     const overBest = bestAt(list, "over");
     const underBest = bestAt(list, "under");
     const body = list.map((r) => {
-      const meta = BOOK_BY_KEY[r.book];
+      const meta = extraBookMeta(r.book);
       const overBtn = r.over != null && focus ? likeButton(pickFromRow({ ...focus, side: overLab, line }, { bookKey: r.book, line, price: r.over }), "cell") : "";
       const underBtn = r.under != null && focus ? likeButton(pickFromRow({ ...focus, side: underLab, line }, { bookKey: r.book, line, price: r.under }), "cell") : "";
       return `<tr class="${r.dfs ? "dfs-row" : ""}">
@@ -13571,7 +13691,7 @@ document.addEventListener("keydown", (e) => {
   // ---------- Game Preview rendering ----------
   const pBtn = (r, line, side, cls = "") => `<button type="button" class="player-btn ${cls}" data-player="${escapeHtml(r.player)}" data-eid="${escapeHtml(r.event_id || "")}" data-market="${escapeHtml(r.market || r.stat || "")}" data-side="${escapeHtml(side || r.side || "")}" data-line="${escapeHtml(String(line ?? ""))}">${escapeHtml(r.player)}</button>`;
   const edgePill = (e, big) => `<span class="vm-edge ${big ? "big" : ""} ${e != null && e < 0 ? "neg" : ""}">${e == null ? "—" : `${e > 0 ? "+" : ""}${e.toFixed(1)}%`}${big ? "" : " EDGE"}</span>`;
-  const bBadge = (k) => { const bm = BOOK_BY_KEY[k]; return bm ? bookMark(bm, "sm") : `<span class="gp-pill src">${escapeHtml(k)}</span>`; };
+  const bBadge = (k) => { const bm = extraBookMeta(k); return bm ? bookMark(bm, "sm") : `<span class="gp-pill src">${escapeHtml(k)}</span>`; };
   const slipBtn = (x) => (x.r.dfs?.prizepicks && (x.book === "prizepicks" || x.book === "underdog" || true))
     ? `<button type="button" class="slip-add vm-slip-add" data-eid="${escapeHtml(x.r.event_id || "")}" data-player="${escapeHtml(x.r.player)}" data-stat="${escapeHtml(x.r.stat)}" data-line="${x.r.line ?? ""}" data-side="${escapeHtml(x.r.side)}">+ Slip</button>`
     : "";
