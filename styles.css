@@ -4678,3 +4678,27 @@ tr.arb-gone td:nth-child(6) .pct,
 .move-pill.mv-for { background: rgba(25, 195, 125, 0.18); color: #47e3a1; border: 1px solid rgba(25, 195, 125, 0.38); }
 .move-pill.mv-against { background: rgba(224, 93, 111, 0.16); color: #ff8c9b; border: 1px solid rgba(224, 93, 111, 0.38); }
 .move-pill.compact { padding: 0 4px; font-size: 9.5px; line-height: 15px; flex: 0 0 auto; }
+
+/* My Bets: movement since saved */
+.bet-move {
+  margin-top: 6px; padding: 7px 9px; border-radius: 9px;
+  background: rgba(148, 163, 184, 0.08); border: 1px solid var(--line);
+  font-size: 12px; line-height: 1.35; min-width: 0; overflow-wrap: anywhere;
+}
+.bet-move-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 10px; }
+.bet-move-row:first-child > span:first-child { font-weight: 700; }
+.bet-move-detail { margin-top: 2px; font-size: 11px; }
+.bm-for { color: #47e3a1; }
+.bm-against { color: #ff8c9b; }
+.bm-neutral { color: var(--muted); }
+.bm-pulled { color: #f6cd69; }
+.bets-move-summary {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 5px 12px;
+  margin: 10px 0; padding: 9px 12px; border: 1px solid var(--line);
+  border-radius: 10px; background: var(--panel); font-size: 13px; line-height: 1.4;
+}
+.bets-move-summary[hidden] { display: none; }
+@media (max-width: 600px) {
+  .bet-move { padding: 6px 8px; font-size: 12px; }
+  .bets-move-summary { padding: 8px 10px; gap: 4px 10px; font-size: 12px; }
+}

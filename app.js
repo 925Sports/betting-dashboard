@@ -5584,6 +5584,7 @@ function createCorrelatedStackFromLegs(legs, opts) {
   saveCorrStacks();
 
   // Also save individual legs to My Bets (deduplicated) and PP legs to Slip
+  const stackMoveIndex = mbIndex(normalizedLegs);
   let addedPicks = 0;
   normalizedLegs.forEach((leg) => {
     const pickObj = {
@@ -5608,7 +5609,7 @@ function createCorrelatedStackFromLegs(legs, opts) {
     };
     const id = pickId(pickObj);
     if (!state.picks.some((p) => p.id === id)) {
-      state.picks.unshift({ ...pickObj, id, savedAt: Date.now() });
+      state.picks.unshift({ ...withSavedBetSnapshot(pickObj, stackMoveIndex), id });
       addedPicks++;
     }
     if (leg.bookKey === "prizepicks") {
@@ -9021,6 +9022,14 @@ function pickFromRow(row, offer) {
 
 function savePicks() {
   try { localStorage.setItem("ev_my_bets", JSON.stringify(state.picks)); } catch (_) {}
+  if (typeof _myBetMovesStore !== "undefined" && _myBetMovesStore) {
+    const active = new Set((state.picks || []).map(mbKey));
+    let changed = false;
+    Object.keys(_myBetMovesStore).forEach((k) => {
+      if (!active.has(k)) { delete _myBetMovesStore[k]; changed = true; }
+    });
+    if (changed) mbPersist(_myBetMovesStore);
+  }
 }
 
 function restorePicks() {
@@ -9060,7 +9069,7 @@ function togglePick(pick) {
   if (!pick?.player) return;
   const id = pickId(pick);
   const had = state.picks.some((p) => p.id === id);
-  state.picks = had ? state.picks.filter((p) => p.id !== id) : state.picks.concat([{ ...pick, id }]);
+  state.picks = had ? state.picks.filter((p) => p.id !== id) : state.picks.concat([{ ...withSavedBetSnapshot(pick), id }]);
   savePicks();
   updateBetsTab();
   let extra = "";
@@ -9102,6 +9111,454 @@ function likeButton(pick, kind, label) {
   const lab = label ? ` data-label="${escapeHtml(label)}"` : "";
   return `<button type="button" class="${cls}${on ? " on" : ""}"${lab} data-pick="${encodeURIComponent(JSON.stringify(pick))}">${text}</button>`;
 }
+
+/* -------- MY BETS: SAVED VS CURRENT MOVEMENT -------- */
+const MY_BET_MOVES_KEY = "ev_my_bets_moves_v1";
+let _myBetMovesStore = null;
+let _myBetMoveResults = new Map();
+
+function mbNum(v) {
+  if (v == null || v === "" || typeof v === "boolean") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+}
+function mbPrice(v) {
+  const n = mbNum(v);
+  return n != null && Math.abs(n) >= 100 ? n : null;
+}
+function mbProb(v) {
+  const n = mbNum(v);
+  return n != null && n > 0 && n < 100 ? n : null;
+}
+function mbSame(a, b) {
+  return a != null && b != null && Math.abs(a - b) <= 0.01;
+}
+function mbTier(r) {
+  if (r.is_alternate || r.pp_tier === "Alternate") return "Alternate";
+  if (r.pp_tier === "Demon" || r.pp_tier === "Goblin") return r.pp_tier;
+  return r.pp_tier === "Standard" ? "Standard" : "Unknown";
+}
+function mbSpecial(t) {
+  return t === "Alternate" || t === "Demon" || t === "Goblin";
+}
+function mbBook(p) {
+  return canonBook(p?.bookKey || "board") || "board";
+}
+function mbSameStat(a, b) {
+  if (samePropStat(a, b) || slipStatKey(a) === slipStatKey(b)) return true;
+  const key = (s) => normName(s).replace(/\b(pts|points)\b/g, "points")
+    .replace(/\b(rebs|rebounds)\b/g, "rebounds")
+    .replace(/\b(asts|assists)\b/g, "assists");
+  return key(a) === key(b);
+}
+function mbSameGame(a, b) {
+  if (!a || !b || a === "Same Game" || b === "Same Game") return true;
+  if (!String(a).includes("@") || !String(b).includes("@")) return normName(a) === normName(b);
+  const aa = String(a).split("@").map(normName);
+  const bb = String(b).split("@").map(normName);
+  return aa.every((x, i) => {
+    const y = bb[i] || "";
+    return x === y || x.endsWith(" " + y) || y.endsWith(" " + x);
+  });
+}
+function mbGameCompatible(p, r) {
+  if (p.sport && r.sport && String(p.sport).toUpperCase() !== String(r.sport).toUpperCase()) return false;
+  const pm = p.when === "Same Game" ? null : betStartMs(p);
+  const rd = parseWhen(r.commence_time);
+  const rm = rd ? rd.getTime() : null;
+  if (pm && rm && Math.abs(pm - rm) > 90 * 60 * 1000) return false;
+  if (!pm && p.slateDate && rm && ctDateKey(r.commence_time) !== p.slateDate) return false;
+  const rg = matchup(r);
+  if (p.game && rg && !mbSameGame(p.game, rg) && !mbSameGame(p.game, r.game)) return false;
+  return true;
+}
+function mbSaved(p) {
+  const line = mbNum(p.savedLine ?? p.line);
+  const price = mbPrice(p.savedPrice ?? p.price);
+  const fair = mbProb(p.savedFair ?? p.pct_to_hit);
+  let edge = mbNum(p.savedEdge);
+  if (p.savedEdge === undefined || p.savedEdge === null) edge = mbEdge(fair, price);
+  return { line, price, fair, edge };
+}
+function mbEdge(fair, price) {
+  if (fair == null || price == null) return null;
+  const imp = bookImplied(price);
+  return imp == null ? null : +(fair - imp).toFixed(1);
+}
+function mbIndex(picks) {
+  const players = new Set((picks || []).map((p) => normName(p.player)));
+  const byPlayer = new Map();
+  const sports = new Set();
+  const seen = new Set();
+  const current = state.data?.props || [];
+  current.forEach((r) => { if (r?.sport) sports.add(String(r.sport).toUpperCase()); });
+  const add = (r) => {
+    if (!r || !r.player || seen.has(r)) return;
+    seen.add(r);
+    const k = normName(r.player);
+    if (!players.has(k)) return;
+    if (!byPlayer.has(k)) byPlayer.set(k, []);
+    byPlayer.get(k).push(r);
+  };
+  current.forEach(add);
+  const currentSports = new Set(sports);
+  Object.entries(state.boardCache || {}).forEach(([key, b]) => {
+    const label = String(SPORT_LABEL[key] || key).toUpperCase();
+    if (currentSports.has(label)) return;
+    (b?.props || []).forEach((r) => {
+      if (r?.sport) sports.add(String(r.sport).toUpperCase());
+      else sports.add(label);
+      add(r);
+    });
+  });
+  return { byPlayer, sports };
+}
+function mbBookOffer(r, book) {
+  if (book === "board") {
+    const line = mbNum(r.line) ?? (yesNoMarket(r.stat) ? 0.5 : null);
+    return { line, price: null, raw: null };
+  }
+  const find = (map) => {
+    if (!map) return null;
+    if (map[book]) return map[book];
+    for (const [k, v] of Object.entries(map)) {
+      if (v && canonBook(k) === book) return v;
+    }
+    return null;
+  };
+  let o = BOOK_BY_KEY[book]?.dfs ? find(r.dfs) : null;
+  if (!o) o = find(r.books);
+  if (!o && book === "kalshi") o = kalshiOffer(r);
+  if (!o) return null;
+  const line = mbNum(o.line) ?? mbNum(r.line) ?? (yesNoMarket(r.stat) ? 0.5 : null);
+  const price = book === "prizepicks" ? -117 : mbPrice(o.price);
+  if (line == null && price == null) return null;
+  return { line, price, raw: o };
+}
+function mbMatch(p, idx, exactOnly = false) {
+  const saved = mbSaved(p);
+  const book = mbBook(p);
+  const side = String(p.side || "").toLowerCase();
+  const peers = (idx.byPlayer.get(normName(p.player)) || []).filter((r) =>
+    String(r.side || "").toLowerCase() === side &&
+    mbSameStat(r.stat, p.stat) &&
+    mbGameCompatible(p, r)
+  );
+  const candidates = [];
+  peers.forEach((r) => {
+    const o = mbBookOffer(r, book);
+    if (!o) return;
+    if (exactOnly && saved.line != null && !mbSame(o.line, saved.line)) return;
+    candidates.push({ r, ...o, tier: mbTier(r) });
+  });
+  if (!candidates.length) return null;
+
+  let knownTier = p.savedTier || (!exactOnly && p._mbOriginTier) || "";
+  // Older saved bets did not record a tier. A former main line can remain on
+  // the board as a Demon, Goblin or alternate after the main line moves.
+  if (!knownTier && !exactOnly) {
+    const exactStandard = candidates.some((c) => c.tier === "Standard" && mbSame(c.line, saved.line));
+    const standards = candidates.filter((c) => c.tier === "Standard");
+    if (exactStandard) knownTier = "Standard";
+    else if (standards.length) {
+      const openedHere = peers.some((r) => mbTier(r) === "Standard" && mbSame(mbNum(r.ol), saved.line));
+      const exactSpecial = candidates.find((c) => mbSame(c.line, saved.line) && c.tier !== "Standard");
+      const specialFair = exactSpecial ? mbProb(exactSpecial.r.pct_to_hit) : null;
+      const implied = saved.price != null ? bookImplied(saved.price) : null;
+      const normalPrice = book === "board" || book === "prizepicks" || (implied != null && implied >= 35 && implied <= 65);
+      const savedNearMain = saved.fair != null && saved.fair >= 43 && saved.fair <= 57;
+      const probabilityShift = savedNearMain && specialFair != null && Math.abs(specialFair - saved.fair) >= 4;
+      if (openedHere || (normalPrice && probabilityShift)) knownTier = "Standard";
+      else if (exactSpecial) knownTier = exactSpecial.tier;
+      else knownTier = "Standard";
+    }
+  }
+  const rank = (c) => {
+    const exact = saved.line == null || mbSame(c.line, saved.line);
+    const aligned = c.line == null || mbNum(c.r.line) == null || mbSame(c.line, mbNum(c.r.line));
+    const distance = saved.line != null && c.line != null ? Math.abs(c.line - saved.line) : 0;
+    let group;
+    if (exactOnly) group = c.tier === "Standard" ? 0 : c.tier === "Unknown" ? 1 : 2;
+    else if (mbSpecial(knownTier)) group = c.tier === knownTier && exact ? 0 : 99;
+    else if (knownTier === "Standard") group = c.tier === "Standard" ? 0 : 99;
+    else if (exact && c.tier === "Standard") group = 0;
+    else if (exact && mbSpecial(c.tier)) group = 1;
+    else if (c.tier === "Standard") group = 2;
+    else if (book === "board" || knownTier === "Unknown") {
+      if (exact && c.tier === "Unknown") group = knownTier === "Unknown" ? 0 : 1;
+      else if (c.tier === "Unknown") group = 3;
+      else group = 99;
+    } else group = 99;
+    // Legacy board saves often come from rows without a PrizePicks tier.
+    if (!exactOnly && knownTier === "Unknown" && c.tier === "Standard" && group === 99) group = 2;
+    return [group, distance, aligned ? 0 : 1, exact ? 0 : 1, mbProb(c.r.pct_to_hit) != null ? 0 : 1];
+  };
+  const scored = candidates.map((c) => ({ c, s: rank(c) })).filter((x) => x.s[0] < 99);
+  scored.sort((a, b) => {
+    for (let i = 0; i < a.s.length; i++) {
+      if (a.s[i] !== b.s[i]) return a.s[i] - b.s[i];
+    }
+    return 0;
+  });
+  if (!scored.length) return null;
+  const hit = scored[0].c;
+  let fair = null;
+  if (hit.line == null || mbNum(hit.r.line) == null || mbSame(hit.line, mbNum(hit.r.line))) fair = mbProb(hit.r.pct_to_hit);
+  if (fair == null) {
+    const same = peers.find((r) => hit.line != null && mbSame(mbNum(r.line), hit.line) && mbProb(r.pct_to_hit) != null);
+    if (same) fair = mbProb(same.pct_to_hit);
+  }
+  if (fair == null && hit.raw) {
+    const nv = mbNum(hit.raw.no_vig);
+    if (nv != null) fair = mbProb(nv <= 1 ? nv * 100 : nv);
+  }
+  return {
+    line: hit.line,
+    price: hit.price,
+    fair,
+    edge: mbEdge(fair, hit.price),
+    tier: hit.tier,
+    row: hit.r,
+  };
+}
+function withSavedBetSnapshot(p, idx) {
+  const now = Date.now();
+  const base = { ...p };
+  // A newly added bet always takes a new snapshot.
+  delete base.savedLine;
+  delete base.savedPrice;
+  delete base.savedFair;
+  delete base.savedEdge;
+  delete base.savedTier;
+  const saved = mbSaved({ line: p.line, price: p.price, pct_to_hit: p.pct_to_hit });
+  let hit = null;
+  try { hit = mbMatch(base, idx || mbIndex([base]), true); } catch (_) {}
+  const fair = hit ? (hit.fair ?? saved.fair) : saved.fair;
+  const edge = mbEdge(fair, saved.price) ?? mbNum(p.edge);
+  return {
+    ...base,
+    savedLine: saved.line,
+    savedPrice: saved.price,
+    savedAt: now,
+    savedFair: fair,
+    savedEdge: edge,
+    savedTier: hit?.tier || "",
+  };
+}
+function mbKey(p) {
+  return JSON.stringify([p.id || pickId(p), p.sport || "", p.when || "", p.slateDate || "", p.savedAt || ""]);
+}
+function mbStore() {
+  if (_myBetMovesStore) return _myBetMovesStore;
+  try {
+    const v = JSON.parse(localStorage.getItem(MY_BET_MOVES_KEY) || "{}");
+    _myBetMovesStore = v && typeof v === "object" && !Array.isArray(v) ? v : {};
+  } catch (_) {
+    _myBetMovesStore = {};
+  }
+  return _myBetMovesStore;
+}
+function mbPersist(store) {
+  try { localStorage.setItem(MY_BET_MOVES_KEY, JSON.stringify(store)); } catch (_) {}
+}
+function mbDirection(p, saved, current) {
+  const side = String(p.side || "").toLowerCase();
+  const under = side === "under" || side === "no";
+  const spread = /spread|handicap|run line|puck line/i.test(String(p.stat || "")) && !["over", "under", "yes", "no"].includes(side);
+  const dl = saved.line != null && current.line != null ? +(current.line - saved.line).toFixed(2) : 0;
+  const lineMoved = Math.abs(dl) > 0.01;
+  const signedLine = lineMoved ? ((under || spread) ? -dl : dl) : 0;
+  const priceMoved = saved.price != null && current.price != null && Math.round(saved.price) !== Math.round(current.price);
+  const priceDir = priceMoved ? Math.sign(bookImplied(current.price) - bookImplied(saved.price)) : 0;
+  return { dl, lineMoved, signedLine, priceMoved, priceDir, direction: lineMoved ? Math.sign(signedLine) : priceDir };
+}
+function mbStart(p, match) {
+  const saved = betStartMs(p);
+  if (saved) return saved;
+  const d = parseWhen(match?.row?.commence_time);
+  return d ? d.getTime() : null;
+}
+function updateMyBetMoves() {
+  const picks = state.picks || [];
+  const store = mbStore();
+  const results = new Map();
+  let changed = false;
+  const idx = picks.length ? mbIndex(picks) : { byPlayer: new Map(), sports: new Set() };
+  const now = Date.now();
+  const active = new Set();
+  picks.forEach((p) => {
+    try {
+      const key = mbKey(p);
+      active.add(key);
+      const saved = mbSaved(p);
+      let prev = store[key] || null;
+      const start = mbStart(p, null);
+      if ((start && now >= start) || prev?.closed) {
+        if (prev && !prev.closed) {
+          prev = { ...prev, closed: true };
+          store[key] = prev;
+          changed = true;
+        }
+        results.set(p, mbResult(p, saved, prev?.closed ? prev : null, "closed"));
+        return;
+      }
+      const sport = String(p.sport || "").toUpperCase();
+      if (!state.data || (sport && !idx.sports.has(sport))) {
+        results.set(p, { state: state.data ? "unavailable" : "loading", saved });
+        return;
+      }
+      const lookup = !p.savedTier && prev?.originTier ? { ...p, _mbOriginTier: prev.originTier } : p;
+      const hit = mbMatch(lookup, idx);
+      if (!hit) {
+        results.set(p, { state: "pulled", saved, last: prev });
+        return;
+      }
+      const matchedStart = mbStart(p, hit);
+      const rowStart = parseWhen(hit.row?.commence_time)?.getTime();
+      if ((matchedStart && now >= matchedStart) || (rowStart && now >= rowStart)) {
+        if (prev && !prev.closed) {
+          prev = { ...prev, closed: true };
+          store[key] = prev;
+          changed = true;
+        }
+        results.set(p, mbResult(p, saved, prev, "closed"));
+        return;
+      }
+      const originTier = p.savedTier || prev?.originTier || hit.tier;
+      const next = { line: hit.line, price: hit.price, fair: hit.fair, edge: hit.edge, tier: hit.tier, originTier, seenAt: now, closed: false };
+      // Keep legacy alternate/standard classification stable if the market later moves.
+      const old = prev;
+      if (!old || old.line !== next.line || old.price !== next.price || old.fair !== next.fair || old.edge !== next.edge || old.tier !== next.tier || old.originTier !== next.originTier) {
+        store[key] = next;
+        changed = true;
+      }
+      results.set(p, mbResult(p, saved, next, "current"));
+    } catch (err) {
+      console.warn("My Bets movement unavailable", err);
+      results.set(p, { state: "unavailable", saved: mbSaved(p) });
+    }
+  });
+  Object.keys(store).forEach((key) => {
+    if (!active.has(key)) { delete store[key]; changed = true; }
+  });
+  if (changed) mbPersist(store);
+  _myBetMoveResults = results;
+  return results;
+}
+function mbResult(p, saved, current, status) {
+  if (!current) return { state: status, saved, current: null };
+  return { state: status, saved, current, ...mbDirection(p, saved, current) };
+}
+function mbCls(dir) {
+  return dir > 0 ? "bm-for" : dir < 0 ? "bm-against" : "bm-neutral";
+}
+function mbFmtLine(v) {
+  return v == null ? "—" : String(+(+v).toFixed(2));
+}
+function mbSigned(v) {
+  if (v == null) return "—";
+  const n = +Number(v).toFixed(1);
+  return (n > 0 ? "+" : "") + n.toFixed(1);
+}
+function mbTime(ms) {
+  try {
+    return new Date(ms).toLocaleString("en-US", { timeZone: "America/Chicago", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) + " CT";
+  } catch (_) { return ""; }
+}
+function myBetMoveHtml(p) {
+  let m = _myBetMoveResults.get(p);
+  if (!m) m = { state: "loading", saved: mbSaved(p) };
+  const s = m.saved || mbSaved(p);
+  const e = (v) => escapeHtml(String(v ?? ""));
+  const savedLabel = s.line != null ? mbFmtLine(s.line) : american(s.price);
+  const tips = [];
+  if (p.savedAt) tips.push("Saved " + mbTime(p.savedAt));
+  tips.push("Compared with " + (mbBook(p) === "board" ? "the current board" : (BOOK_BY_KEY[mbBook(p)]?.name || p.book || mbBook(p))) + " for the same player, stat, side and game.");
+  let main = "";
+  let price = "";
+  let detail = "";
+  if (m.state === "loading") main = '<span class="bm-neutral">Checking current line…</span>';
+  else if (m.state === "unavailable") main = '<span class="bm-neutral">Current ' + e(p.sport || "") + ' board unavailable</span>';
+  else if (m.state === "pulled") {
+    main = '<span class="bm-pulled">Line pulled / not on board</span>';
+    detail = '<span class="bm-neutral">Saved ' + e(savedLabel) + (s.price != null && s.line != null ? " · " + e(american(s.price)) : "") + '</span>';
+    if (m.last) detail += '<span class="bm-neutral">Last seen ' + e(m.last.line != null ? mbFmtLine(m.last.line) : american(m.last.price)) + '</span>';
+  } else if (m.state === "closed" && !m.current) {
+    main = '<span class="bm-neutral">Closed · no pre-game line recorded</span>';
+  } else if (m.current) {
+    const c = m.current;
+    const closed = m.state === "closed";
+    if (closed) {
+      let result = "same as saved";
+      if (m.lineMoved) result = (m.direction > 0 ? "beat close by " : "worse than close by ") + Math.abs(m.signedLine).toFixed(1);
+      else if (m.priceMoved) result = m.direction > 0 ? "beat close on price" : "worse than close on price";
+      main = '<span class="' + mbCls(m.direction) + '">Saved ' + e(savedLabel) + ' → Closed ' + e(c.line != null ? mbFmtLine(c.line) : american(c.price)) + ' (' + e(result) + ')</span>';
+      tips.push("Closing line is the last pre-game value seen in this browser.");
+    } else if (!m.lineMoved && !m.priceMoved) {
+      main = '<span class="bm-neutral">No change · ' + e(savedLabel) + (s.price != null && s.line != null ? " · " + e(american(s.price)) : "") + '</span>';
+    } else {
+      const arrow = m.lineMoved ? (m.dl > 0 ? " ▲" : " ▼") + Math.abs(m.dl).toFixed(1) : "";
+      main = '<span class="' + mbCls(Math.sign(m.signedLine)) + '">Saved ' + e(savedLabel) + ' → Now ' + e(c.line != null ? mbFmtLine(c.line) : american(c.price)) + arrow + '</span>';
+    }
+    if (m.priceMoved) {
+      price = '<span class="' + mbCls(m.priceDir) + '">' + e(american(s.price)) + ' → ' + e(american(c.price)) + '</span>';
+    } else if (closed && c.price != null) {
+      price = '<span class="bm-neutral">' + e(american(c.price)) + '</span>';
+    }
+    if (s.edge != null || c.edge != null) {
+      detail = '<span class="bm-neutral">Edge ' + e(mbSigned(s.edge)) + ' → ' + e(mbSigned(c.edge)) + '</span>';
+      tips.push("Edge = fair win chance minus the implied probability of the odds. Current edge refers to the current market line.");
+    } else if (s.fair != null || c.fair != null) {
+      detail = '<span class="bm-neutral">Fair ' + e(s.fair != null ? Number(s.fair).toFixed(1) + "%" : "—") + ' → ' + e(c.fair != null ? Number(c.fair).toFixed(1) + "%" : "—") + '</span>';
+    }
+  }
+  return '<div class="bet-move" data-bet-move="' + e(m.state) + '" data-move-dir="' + e(m.direction || 0) + '" title="' + e(tips.join(" ")) + '"><div class="bet-move-row">' + main + price + '</div>' + (detail ? '<div class="bet-move-row bet-move-detail">' + detail + '</div>' : '') + '</div>';
+}
+function renderMyBetMoveSummary(rows) {
+  const grid = $("betsGrid");
+  if (!grid) return;
+  let el = $("betsMoveSummary");
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "betsMoveSummary";
+    el.className = "bets-move-summary";
+    const head = grid.closest(".bets-panel")?.querySelector(".slip-head");
+    if (head) head.insertAdjacentElement("afterend", el);
+    else grid.insertAdjacentElement("beforebegin", el);
+  }
+  el.hidden = !rows.length;
+  if (!rows.length) { el.innerHTML = ""; return; }
+  let favorable = 0, against = 0, unchanged = 0, pulled = 0, compared = 0, sum = 0;
+  rows.forEach(({ p }) => {
+    const m = _myBetMoveResults.get(p);
+    if (!m) return;
+    if (m.state === "pulled") pulled++;
+    if (!m.current) return;
+    compared++;
+    sum += m.signedLine || 0;
+    if (m.direction > 0) favorable++;
+    else if (m.direction < 0) against++;
+    else unchanged++;
+  });
+  const avg = compared ? sum / compared : null;
+  const avgDir = avg == null ? 0 : Math.abs(avg) < 0.05 ? 0 : Math.sign(avg);
+  el.title = "Movement since each bet was saved. Average is the side-aware line change across bets with a current or closing line; positive favors your bets. Price-only changes have a line change of 0.";
+  el.innerHTML = '<b class="' + (favorable ? "bm-for" : "bm-neutral") + '">' + favorable + ' of ' + rows.length + ' moved your way</b>' +
+    '<span class="' + mbCls(avgDir) + '">avg ' + (avg == null ? "—" : mbSigned(avg)) + '</span>' +
+    (against ? '<span class="bm-against">' + against + ' against</span>' : '') +
+    (unchanged ? '<span class="bm-neutral">' + unchanged + ' no change</span>' : '') +
+    (pulled ? '<span class="bm-pulled">' + pulled + ' pulled / not on board</span>' : '');
+}
+setInterval(() => {
+  if (state.section !== "bets" || !state.data) return;
+  const now = Date.now();
+  const due = (state.picks || []).some((p) => {
+    const m = _myBetMoveResults.get(p);
+    const start = betStartMs(p);
+    return m && m.state !== "closed" && start && now >= start;
+  });
+  if (due) renderBets();
+}, 15000);
 
 function renderBets() {
   updateBetsTab();
@@ -9176,6 +9633,8 @@ function renderBets() {
   if (empty) empty.style.display = picks.length ? "none" : "block";
   if (!grid) return;
 
+  updateMyBetMoves();
+  renderMyBetMoveSummary(rows);
   if (state.betsGroupGame) {
     const byGame = new Map();
     rows.forEach((item) => {
@@ -9213,7 +9672,7 @@ function betCardHtml(p, i) {
       const evCls = ks.evDollar >= 0 ? "good" : "bad";
       return `<div class="bet-kelly"><span>Rec: <b>$${ks.stake.toFixed(2)}</b></span><span class="${evCls}">EV ${ks.evDollar >= 0 ? "+$" + ks.evDollar.toFixed(2) : "-$" + Math.abs(ks.evDollar).toFixed(2)}</span></div>`;
     })()}
-    <div class="bet-card-actions">${p.bookKey ? bookBetBtnHtml(p, p.bookKey, { line: p.line }) : ""}<button type="button" class="book-pick drop" data-bet-i="${i}">Remove</button></div>
+    ${myBetMoveHtml(p)}<div class="bet-card-actions">${p.bookKey ? bookBetBtnHtml(p, p.bookKey, { line: p.line }) : ""}<button type="button" class="book-pick drop" data-bet-i="${i}">Remove</button></div>
   </article>`;
 }
 
@@ -12521,6 +12980,7 @@ async function loadData(opts = {}) {
     recordLineSnapshots(state.data);
     repairMismatchedPpRows(state.data.props || []);
     stripZeroLineOffers(state.data.props || []);
+    updateMyBetMoves();
     state.liveProps = (state.data.props || []).filter((r) => !hasStarted(r.commence_time));
     restoreSlip();
     pruneExpiredBets({ useActiveGames: true });
@@ -12540,6 +13000,7 @@ async function loadData(opts = {}) {
       state.data.props = enriched;
       repairMismatchedPpRows(state.data.props || []);
       stripZeroLineOffers(state.data.props || []);
+      updateMyBetMoves();
       state.liveProps = (state.data.props || []).filter((r) => !hasStarted(r.commence_time));
       render(true);
     }).catch(() => {});
