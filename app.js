@@ -1112,6 +1112,7 @@ let _alignedCacheStamp = "";
 function clearAlignedCache() {
   _alignedCache.clear();
   _alignedCacheStamp = "";
+  _boardSignals = null;
 }
 
 // All Signals Agree eligibility: only standard bets (PrizePicks Standard, Underdog
@@ -1170,17 +1171,71 @@ const SIGNAL_TIERS = {
   aligned: { minEdgeExclusive: 0, maxPreviewRows: 10 },
   shared: { recentGames: 5, minHits: 4, minGraded: 4, minHitPct: 80, projectionMargin: 0.05 },
   lean: { minFairPctExclusive: 50, maxEdgeInclusive: 0 },
+  sports: ["NBA", "NFL", "CBB"],
 };
+
+function signalSportSupported(sport) {
+  return SIGNAL_TIERS.sports.includes(String(sport || "").toUpperCase());
+}
+
+let _sportSignalCache = new WeakMap();
+
+function otherSportSignalData(row, line, side) {
+  const sport = sportOf(row);
+  const deps = [state.intel, state.nflSnapFeed, state.cbbGameLogs, state.cbbMinFeed, state.cbbOddsTeams];
+  let cached = _sportSignalCache.get(row);
+  const key = `${line}|${side}`;
+  if (!cached || !cached.deps.every((d, i) => d === deps[i])) {
+    cached = { deps, values: new Map() };
+    _sportSignalCache.set(row, cached);
+  }
+  if (cached.values.has(key)) return cached.values.get(key);
+  const focus = { ...row, line, side };
+  let values = [];
+  if (sport === "NFL") {
+    const meta = intelPlayer(row.player);
+    const logs = orderedLogs(intelLogs(row.gsis_id || meta?.gsis_id));
+    values = logs.slice(-SIGNAL_TIERS.shared.recentGames).map((g) => logValue(g, row.stat));
+  } else if (sport === "CBB") {
+    const sk = cbbStatKey(row.stat);
+    if (sk) values = cbbPlayerLogs(focus).slice(-SIGNAL_TIERS.shared.recentGames).map((g) => cbbStatValue(g, sk));
+  }
+  let hits = 0, graded = 0;
+  values.forEach((v) => {
+    if (v == null || !Number.isFinite(Number(v))) return;
+    graded++;
+    if (Number(v) === line) return;
+    if (side === "Over" ? Number(v) > line : Number(v) < line) hits++;
+  });
+  const result = {
+    hit: graded ? { hits, graded, pct: (hits / graded) * 100 } : null,
+    projection() {
+      if (sport === "NFL") {
+        const direct = projPos(row.projection);
+        if (direct != null) return { proj: direct, projLabel: "PP Proj" };
+        const d = nflProjectionData(focus, true);
+        if (d && typeof d !== "string" && d.snapProj != null) return { proj: d.snapProj, projLabel: "Snap Proj" };
+      } else if (sport === "CBB") {
+        const d = cbbProjectionData(focus);
+        if (d && typeof d !== "string" && d.minutesProj != null) return { proj: d.minutesProj, projLabel: "Minutes Proj" };
+      }
+      return null;
+    }
+  };
+  cached.values.set(key, result);
+  return result;
+}
 
 function alignedSignal(row, opts = {}) {
   if (!row || !row.player || !row.stat) return null;
-  if (sportOf(row) !== "NBA") return null;
+  const sport = sportOf(row);
+  if (!signalSportSupported(sport)) return null;
   {
     const eligLine = Number(opts.line ?? displayLine(row) ?? row.line);
     const eligSrc = opts.src || alignedSourceForView(state.view);
     if (!alignedEligible(row, eligLine, eligSrc)) return null;
   }
-  if (!state.nbaLogMap || !state.nbaSheetProj) return null;
+  if (sport === "NBA" && (!state.nbaLogMap || !state.nbaSheetProj)) return null;
 
   const side = String(row.side || "");
   if (side !== "Over" && side !== "Under") return null;
@@ -1204,54 +1259,63 @@ function alignedSignal(row, opts = {}) {
     _alignedCacheStamp = stamp;
   }
   const cacheKey = `${normName(row.player)}|${normName(row.stat)}|${side}|${line.toFixed(2)}|${Number(edge).toFixed(1)}|${opts.src || ""}|${row.pp_tier || ""}` + (opts.lean ? `|lean|${fairPct}` : "");
-  if (_alignedCache.has(cacheKey)) return _alignedCache.get(cacheKey);
+  const other = sport !== "NBA" ? otherSportSignalData(row, line, side) : null;
+  if (!other && _alignedCache.has(cacheKey)) return _alignedCache.get(cacheKey);
 
   // 2. Last 5 game log hit rate (same math as popup Chart/Game Log & Hot/Cold)
-  const hit = nbaRecentHit({ ...row, line, side }, SIGNAL_TIERS.shared.recentGames);
+  const hit = other ? other.hit : nbaRecentHit({ ...row, line, side }, SIGNAL_TIERS.shared.recentGames);
   if (!hit || hit.graded < SIGNAL_TIERS.shared.minGraded || hit.hits < SIGNAL_TIERS.shared.minHits || hit.pct < SIGNAL_TIERS.shared.minHitPct) {
-    _alignedCache.set(cacheKey, null);
+    (!other && _alignedCache.set(cacheKey, null));
     return null;
   }
 
-  // 3. Projection data (same lookup as renderProjectionsChart)
-  const focus = { ...row, line, side };
-  const sk = nbaProjStatKey(row.stat);
-  const sheetRec = nbaSheetProjOf(row.player, row.stat, line);
-  const roster = nbaRosterOf(row.player);
-  const rosterStat = roster?.stats?.[sk] || {};
-  const isFp = isFantasyStat(row.stat);
-  const totalProjection = sheetRec?.totalProjection ?? posSheetNum(row.projection) ?? rosterStat.totalProjection ?? (isFp ? (roster?.totalProjection ?? roster?.fp) : null);
-  const avgProjected = sheetRec?.avgProjected ?? rosterStat.avgProjected ?? (isFp ? roster?.avgProjected : null);
-  const dvpAdjusted = sheetRec?.dvpAdjusted ?? rosterStat.dvpAdjusted ?? (isFp ? roster?.dvpAdjusted : null);
   let proj = null;
   let projLabel = "Proj";
   let onOffProj = null;
-  if (totalProjection != null && Number.isFinite(Number(totalProjection))) {
-    proj = Number(totalProjection);
-    projLabel = "Total Proj";
-  } else if (avgProjected != null && Number.isFinite(Number(avgProjected))) {
-    proj = Number(avgProjected);
-    projLabel = "Avg Proj";
-  } else if (dvpAdjusted != null && Number.isFinite(Number(dvpAdjusted))) {
-    proj = Number(dvpAdjusted);
-    projLabel = "DVP Adj";
+  if (other) {
+    const otherProj = other.projection();
+    if (otherProj && Number.isFinite(Number(otherProj.proj))) {
+      proj = Number(otherProj.proj);
+      projLabel = otherProj.projLabel;
+    }
   } else {
-    const oo = nbaOnOffCourtProjection(focus);
-    onOffProj = oo && oo.adjProj > 0 ? oo.adjProj : null;
-    if (onOffProj != null && Number.isFinite(Number(onOffProj))) {
-      proj = Number(onOffProj);
-      projLabel = "On/Off Proj";
+    // 3. Projection data (same lookup as renderProjectionsChart)
+    const focus = { ...row, line, side };
+    const sk = nbaProjStatKey(row.stat);
+    const sheetRec = nbaSheetProjOf(row.player, row.stat, line);
+    const roster = nbaRosterOf(row.player);
+    const rosterStat = roster?.stats?.[sk] || {};
+    const isFp = isFantasyStat(row.stat);
+    const totalProjection = sheetRec?.totalProjection ?? posSheetNum(row.projection) ?? rosterStat.totalProjection ?? (isFp ? (roster?.totalProjection ?? roster?.fp) : null);
+    const avgProjected = sheetRec?.avgProjected ?? rosterStat.avgProjected ?? (isFp ? roster?.avgProjected : null);
+    const dvpAdjusted = sheetRec?.dvpAdjusted ?? rosterStat.dvpAdjusted ?? (isFp ? roster?.dvpAdjusted : null);
+    if (totalProjection != null && Number.isFinite(Number(totalProjection))) {
+      proj = Number(totalProjection);
+      projLabel = "Total Proj";
+    } else if (avgProjected != null && Number.isFinite(Number(avgProjected))) {
+      proj = Number(avgProjected);
+      projLabel = "Avg Proj";
+    } else if (dvpAdjusted != null && Number.isFinite(Number(dvpAdjusted))) {
+      proj = Number(dvpAdjusted);
+      projLabel = "DVP Adj";
+    } else {
+      const oo = nbaOnOffCourtProjection(focus);
+      onOffProj = oo && oo.adjProj > 0 ? oo.adjProj : null;
+      if (onOffProj != null && Number.isFinite(Number(onOffProj))) {
+        proj = Number(onOffProj);
+        projLabel = "On/Off Proj";
+      }
     }
   }
   if (proj == null) {
-    _alignedCache.set(cacheKey, null);
+    (!other && _alignedCache.set(cacheKey, null));
     return null;
   }
 
   const over = side === "Over";
   const projAgrees = over ? proj > line + SIGNAL_TIERS.shared.projectionMargin : proj < line - SIGNAL_TIERS.shared.projectionMargin;
   if (!projAgrees) {
-    _alignedCache.set(cacheKey, null);
+    (!other && _alignedCache.set(cacheKey, null));
     return null;
   }
 
@@ -1268,7 +1332,7 @@ function alignedSignal(row, opts = {}) {
     onOffProj: onOffProj != null ? +Number(onOffProj).toFixed(1) : null,
     ...(opts.lean ? { fairPct } : {}),
   };
-  _alignedCache.set(cacheKey, res);
+  (!other && _alignedCache.set(cacheKey, res));
   return res;
 }
 
@@ -2669,7 +2733,7 @@ function nflDvpFactor(focus) {
   return { opp, pos, factor: hit.avg / league, allowed: hit.avg, league, rank, of: avgs.length };
 }
 
-function renderNflProjectionsChart(focus) {
+function nflProjectionData(focus, signalOnly = false) {
   const line = Number(displayLine(focus) ?? focus.line);
   if (!Number.isFinite(line)) return `<div class="muted">No line on this bet.</div>`;
   const statSupported = logValue({ off_snaps: 1 }, focus.stat) != null;
@@ -2706,12 +2770,20 @@ function renderNflProjectionsChart(focus) {
   }));
 
   const snapProj = perSnap != null && projSnaps != null ? perSnap * projSnaps : null;
+  if (signalOnly) return { snapProj };
+  const ppProj = projFirstField(focus, (r) => projPos(r.projection));
   const dvp = snapProj != null ? nflDvpFactor(focus) : null;
   const dvpAdj = snapProj != null && dvp ? snapProj * dvp.factor : null;
-  const ppProj = projFirstField(focus, (r) => projPos(r.projection));
   const trueAvg = projFirstField(focus, (r) => projPos(r.true_point));
   const udLine = projUnderdogLine(focus);
 
+  return { line, statSupported, logs, feed, loading, snapGames, avgSnaps, l3Snaps, avgSnapPct, projSnaps, projSnapsSrc, statTotal, snapTotal, perSnap, seasonAvg, snapProj, dvp, dvpAdj, ppProj, trueAvg, udLine };
+}
+
+function renderNflProjectionsChart(focus) {
+  const data = nflProjectionData(focus);
+  if (typeof data === "string") return data;
+  const { line, statSupported, logs, feed, loading, snapGames, avgSnaps, l3Snaps, avgSnapPct, projSnaps, projSnapsSrc, statTotal, snapTotal, perSnap, seasonAvg, snapProj, dvp, dvpAdj, ppProj, trueAvg, udLine } = data;
   const perSnapTxt = perSnap != null ? `${perSnap.toFixed(3)} ${focus.stat} per snap over ${logs.length} game${logs.length === 1 ? "" : "s"} (${statTotal} on ${snapTotal} snaps)` : "";
   const bars = [
     { label: "DVP Adj", value: dvpAdj, tip: dvp ? `DVP Adj: Snap Proj ${projFmt(snapProj)} × ${dvp.opp} DvP factor ${dvp.factor.toFixed(2)} (${dvp.opp} allows ${dvp.allowed.toFixed(1)} ${focus.stat} per game to ${dvp.pos}, league avg ${dvp.league.toFixed(1)}; rank ${dvp.rank} of ${dvp.of}, 1 allows the most)` : "" },
@@ -3118,7 +3190,7 @@ function cbbDvpFactor(opp, pos, statKey) {
   return { opp, pos, raw, factor, allowed: hit.avg, league: table.league, games: hit.games, rank, of: table.byTeam.size };
 }
 
-function renderCbbProjectionsChart(focus) {
+function cbbProjectionData(focus) {
   const line = Number(displayLine(focus) ?? focus.line);
   if (!Number.isFinite(line)) return '<div class="muted">No line on this bet.</div>';
   const statKey = cbbStatKey(focus.stat);
@@ -3172,6 +3244,13 @@ function renderCbbProjectionsChart(focus) {
   const dvp = minutesProj != null && opp ? cbbDvpFactor(opp, ["G", "F"].includes(pos) ? pos : "", statKey) : null;
   const dvpAdj = minutesProj != null && dvp ? minutesProj * dvp.factor : null;
 
+  return { line, statKey, loading, logs, team, pos, vals, mins, seasonAvg, l5, l5Avg, avgMin, minTotal, statTotal, perMin, feed, game, gameDay, feedDay, gameDayIso, feedSameDay, projMin, projMinSrc, feedMin, feedSuspect, minutesProj, opp, dvp, dvpAdj };
+}
+
+function renderCbbProjectionsChart(focus) {
+  const data = cbbProjectionData(focus);
+  if (typeof data === "string") return data;
+  const { line, statKey, loading, logs, team, pos, vals, mins, seasonAvg, l5, l5Avg, avgMin, minTotal, statTotal, perMin, feed, game, gameDay, feedDay, gameDayIso, feedSameDay, projMin, projMinSrc, feedMin, feedSuspect, minutesProj, opp, dvp, dvpAdj } = data;
   const sheetRec = cbbSheetProjOf(focus.player, focus.stat);
   const stdLine = sheetRec?.standardLine ?? null;
   const underdogLine = sheetRec?.underdogLine ?? projUnderdogLine(focus);
@@ -4028,7 +4107,7 @@ function applyFilters(rows) {
       if (minPct > 0 && hp == null) return false;
       if (hp != null && hp < minPct) return false;
     }
-    if (state.alignedOnly && !alignedSignal(r)) return false;
+    if (!boardSignalMatches(r)) return false;
     if (q && !`${r.player} ${r.stat} ${r.game} ${r.side}`.toLowerCase().includes(q)) return false;
     // When searching, show all standard lines for that player.
     if (q && r.is_alternate && !isFantasyStat(r.stat)) return false;
@@ -6440,6 +6519,7 @@ function signalPlayKey(r, sig) {
 }
 
 function collectPreviewSignals(rows) {
+  rows = (rows || []).filter((r) => r && signalSportSupported(sportOf(r)));
   const byKey = new Map();
   const leanByKey = new Map();
   const consider = (r, line, edge, src, srcKey) => {
@@ -6526,7 +6606,7 @@ function previewSignalRow({ r, sig, src }, lean = false) {
 }
 
 function popupStrongLean(focus) {
-  if (!focus || sportOf(focus) !== "NBA" || !state.nbaLogMap || !state.nbaSheetProj) return null;
+  if (!focus || !signalSportSupported(sportOf(focus)) || (sportOf(focus) === "NBA" && (!state.nbaLogMap || !state.nbaSheetProj))) return null;
   const line = Number(displayLine(focus) ?? focus.line);
   const edge = rowEdge(focus);
   const pct = hitPct(focus);
@@ -6535,7 +6615,7 @@ function popupStrongLean(focus) {
   const key = signalPlayKey(focus, { side: String(focus.side || ""), line });
   const game = gameKeyOf(focus);
   const rows = (state.data?.props || []).filter((r) =>
-    sportOf(r) === "NBA" && normName(r.player) === normName(focus.player) &&
+    sportOf(r) === sportOf(focus) && normName(r.player) === normName(focus.player) &&
     (!game || gameKeyOf(r) === game)
   );
   const collected = collectPreviewSignals(rows);
@@ -6543,10 +6623,207 @@ function popupStrongLean(focus) {
   return found ? found.sig : null;
 }
 
+
+const SIGNAL_FILTER_KEY = "ev_signal_filter";
+const SIGNAL_FILTER_VALUES = ["all", "aligned", "lean", "both"];
+let _boardSignals = null;
+
+function signalFilterValue() {
+  return SIGNAL_FILTER_VALUES.includes(state.signalFilter) ? state.signalFilter : "all";
+}
+
+function setSignalFilter(value, persist = true) {
+  const v = SIGNAL_FILTER_VALUES.includes(value) ? value : "all";
+  state.signalFilter = v;
+  state.alignedOnly = v === "aligned" || v === "both";
+  if ($("signalFilter")) $("signalFilter").value = v;
+  if ($("alignedOnly")) $("alignedOnly").checked = v === "aligned";
+  if (persist) {
+    try { localStorage.setItem(SIGNAL_FILTER_KEY, v); } catch (_) {}
+  }
+}
+
+function restoreSignalFilter() {
+  let v = "all";
+  try { v = localStorage.getItem(SIGNAL_FILTER_KEY) || "all"; } catch (_) {}
+  setSignalFilter(v, false);
+}
+
+function ensureBoardSignalData(sports, includeNba = false) {
+  const selected = String($("sport")?.value || state.sport || "all").toUpperCase();
+  const wanted = sports || SIGNAL_TIERS.sports.filter((sp) => selected === "ALL" || selected === sp);
+  wanted.forEach((sport) => {
+    if (sport === "NBA" && includeNba) {
+      if (!state.nbaLogMap && !state.nbaLogLoading && !_signalLoadStarted.nba) {
+        _signalLoadStarted.nba = true;
+        loadNbaLogs();
+        if (!state.nbaSheetProj && !state.nbaSheetProjLoading) loadNbaSheetProj();
+        if (!state.nbaRoster) loadNbaRoster();
+      }
+    }
+    if (sport === "NFL" && !_signalLoadStarted.nfl && state.data) {
+      _signalLoadStarted.nfl = true;
+      loadNflSnapFeed();
+    }
+    if (sport === "CBB" && !_signalLoadStarted.cbb && state.data) {
+      _signalLoadStarted.cbb = true;
+      ensureProjTabData({ sport: "CBB" });
+    }
+  });
+}
+const _signalLoadStarted = {};
+
+function boardSignalIndex() {
+  const props = state.data?.props;
+  const deps = [
+    props, props?.length, state.nbaLogMap, state.nbaSheetProj, state.nbaRoster,
+    state.nbaOnOff, state.nbaWithWithout, state.ppStdLines, state.ppStdLines?.NBA,
+    state.ppStdLines?.NFL, state.ppStdLines?.CBB, state.intel, state.nflSnapFeed,
+    state.cbbGameLogs, state.cbbMinFeed, state.cbbOddsTeams, pickSize(),
+  ];
+  if (!_boardSignals || !_boardSignals.deps.every((d, i) => d === deps[i]) || Date.now() - _boardSignals.time > 60000) {
+    const games = new Map();
+    (props || []).forEach((r) => {
+      if (!r || !signalSportSupported(sportOf(r)) || hasStarted(r.commence_time)) return;
+      const g = sportOf(r) + "|" + gameKeyOf(r);
+      if (!games.has(g)) games.set(g, []);
+      games.get(g).push(r);
+    });
+    _boardSignals = { deps, games, computed: new Map(), time: Date.now() };
+  }
+  return _boardSignals;
+}
+
+function boardSignal(row) {
+  if (!row || !row.player || !row.stat || !signalSportSupported(sportOf(row))) return null;
+  if (["arb", "middles"].includes(state.view)) return null;
+  if (!["pp", "ev", "all", "ud", "books", "pick6", "dabble", "betr"].includes(state.view)) return null;
+  const shown = state.view === "books" ? row.line : (displayLine(row) ?? row.line);
+  if (shown == null || shown === "" || !Number.isFinite(Number(shown))) return null;
+  const index = boardSignalIndex();
+  const g = sportOf(row) + "|" + gameKeyOf(row);
+  let plays = index.computed.get(g);
+  if (!plays) {
+    plays = new Map();
+    const currentView = state.view;
+    const collected = withView("pp", () => collectPreviewSignals(index.games.get(g) || []));
+    state.view = currentView;
+    collected.byKey.forEach((item, key) => plays.set(key, { ...item, tier: "aligned" }));
+    collected.leans.forEach((item) => plays.set(signalPlayKey(item.r, item.sig), { ...item, tier: "lean" }));
+    index.computed.set(g, plays);
+  }
+  const found = plays.get(signalPlayKey(row, { side: String(row.side || ""), line: Number(shown) }));
+  if (!found) return null;
+  if ((row.is_alternate || row.pp_tier === "Goblin" || row.pp_tier === "Alternate") && !isFantasyStat(row.stat)) {
+    if (row !== found.r) return null;
+  }
+  // In a book-specific view, use the same Game Preview signal only if the displayed
+  // price supports that tier. This avoids marking a PrizePicks 49.9% row as a lean
+  // merely because the Underdog offer on the same line is above 50%.
+  if (["pp", "ud", "ev", "all"].includes(state.view) && row !== found.r) {
+    const matchesSource = found.src === "UD Std" ? state.view === "ud"
+      : found.src === "PP Std" || found.src === "PP Demon" ? ["pp", "ev"].includes(state.view)
+      : state.view === "books";
+    if (!matchesSource) {
+      const edge = rowEdge(row);
+      const pct = hitPct(row);
+      if (found.tier === "aligned") {
+        if (edge == null || Number(edge) <= SIGNAL_TIERS.aligned.minEdgeExclusive) return null;
+      } else {
+        if (edge == null || pct == null || !(Number(pct) > SIGNAL_TIERS.lean.minFairPctExclusive)) return null;
+      }
+    }
+  }
+  if (state.view === "pp" || state.view === "ev" || state.view === "all" || state.view === "ud") {
+    const edge = rowEdge(row);
+    const pct = hitPct(row);
+    if (found.tier === "lean" && pct != null && !(Number(pct) > SIGNAL_TIERS.lean.minFairPctExclusive)) return null;
+    if (found.tier === "aligned" && edge != null && Number(edge) <= SIGNAL_TIERS.aligned.minEdgeExclusive) return null;
+  }
+  return found;
+}
+
+function boardSignalMatches(row) {
+  const f = signalFilterValue();
+  if (f === "all") return true;
+  const found = boardSignal(row);
+  return !!found && (f === "both" || found.tier === f);
+}
+
+function boardSignalBadge(row) {
+  const found = boardSignal(row);
+  if (!found) return "";
+  const { sig, tier, src } = found;
+  const lean = tier === "lean";
+  const label = lean ? "Strong Lean" : "All Signals Agree";
+  const fair = lean && sig.fairPct != null ? ` · To Hit ${sig.fairPct.toFixed(1)}%` : "";
+  const tip = `${label} (${sig.side} ${sig.line}, ${src})${fair} · Edge ${sig.edge > 0 ? "+" : ""}${sig.edge.toFixed(1)} · Last 5: ${sig.hits}/${sig.graded} · ${sig.projLabel}: ${sig.proj.toFixed(1)}`;
+  return `<span class="board-signal ${lean ? "lean" : "aligned"}" data-signal="${tier}" title="${escapeHtml(tip)}" aria-label="${escapeHtml(tip)}">${lean ? "◆" : "★"}</span>`;
+}
+
+function signalSportAvailability(sport) {
+  sport = String(sport || "").toUpperCase();
+  if (sport === "NBA") return state.nbaSheetProj?.size || (state.nbaRoster?.length) ? "" :
+    (!state.nbaSheetProj || state.nbaLogLoading ? "NBA projections are loading." : "NBA projections are not available right now.");
+  if (sport === "NFL") {
+    if (state.intel?.logs || state.nflSnapFeed?.size || (state.data?.props || []).some((r) => sportOf(r) === "NFL" && projPos(r.projection) != null)) return "";
+    return "NFL has no projection data available, so signal filters cannot match NFL plays.";
+  }
+  if (sport === "CBB") {
+    if (state.cbbGameLogsFailed || (state.cbbGameLogs && !state.cbbGameLogs.rows)) return "CBB game logs are unavailable, so CBB projections and signal filters cannot be calculated.";
+    return "";
+  }
+  if (sport === "CFB" && (state.data?.props || []).some((r) => sportOf(r) === "CFB" && projPos(r.projection) != null)) {
+    return "CFB has some projections but no Last 5 game logs on this dashboard, so signal filters cannot match CFB plays.";
+  }
+  return `${sport} has no projection data on this dashboard, so signal filters cannot match ${sport} plays.`;
+}
+
+function syncSignalFilterUI() {
+  const select = $("signalFilter");
+  if (!select) return;
+  select.value = signalFilterValue();
+  const selected = String($("sport")?.value || state.sport || "all").toUpperCase();
+  const sports = selected !== "ALL" ? [selected] : [...new Set((state.data?.props || []).map(sportOf).filter(Boolean))];
+  const messages = sports.map(signalSportAvailability).filter(Boolean);
+  const base = "All: show every play. ★ All Signals Agree: positive edge, Last 5 at least 4/5, and projections agree. ◆ Strong Lean: books favor the side (To Hit above 50%), Last 5 at least 4/5, and projections agree, but the edge is not positive. ★ + ◆: show both tiers.";
+  const tip = base + (messages.length ? "\n\n" + messages.join("\n") : "");
+  select.title = tip;
+  const info = $("signalFilterInfo");
+  if (info) {
+    info.title = tip;
+    info.setAttribute("aria-label", tip);
+    info.textContent = messages.length && selected !== "ALL" ? "No signals ⓘ" : "ⓘ";
+  }
+  const note = $("signalFilterNote");
+  if (note) {
+    const loading = sportLoadingSignals(sports);
+    let text = "";
+    if (signalFilterValue() !== "all") {
+      if (selected !== "ALL" && messages.length) text = messages.join(" ");
+      else if (loading.length) text = `Loading projections and game logs for ${loading.join(", ")}…`;
+      else if (["arb", "middles"].includes(state.view) || EXCHANGE_KEYS.has(state.view)) text = "Signal filters apply to DFS, +EV, All props, and Traditional views. Exchanges, arbitrage, and middles are not eligible for these signals.";
+    }
+    note.textContent = text;
+    note.title = tip;
+    note.hidden = !text;
+    note.style.display = text && state.section === "props" ? "block" : "none";
+  }
+}
+
+function sportLoadingSignals(sports) {
+  return sports.filter((sp) =>
+    (sp === "NBA" && (state.nbaLogLoading || state.nbaSheetProjLoading)) ||
+    (sp === "NFL" && state.nflSnapFeedLoading) ||
+    (sp === "CBB" && (state.cbbGameLogsLoading || state.cbbMinFeedLoading))
+  );
+}
+
 function previewAligned(rows) {
   const sport = sportOf((rows || []).find((r) => sportOf(r)) || {});
-  if (sport !== "NBA") return "";
-  if ((state.nbaLogLoading && !state.nbaLogMap) || (state.nbaSheetProjLoading && !state.nbaSheetProj)) {
+  if (!signalSportSupported(sport)) return "";
+  if (sport !== "NBA") ensureBoardSignalData([sport], true);
+  if (sport === "NBA" && ((state.nbaLogLoading && !state.nbaLogMap) || (state.nbaSheetProjLoading && !state.nbaSheetProj))) {
     return `<div class="preview-card gp-aligned-card">
       <div class="gp-aligned-head"><h3>★ All Signals Agree · Edge + L5 + Proj</h3></div>
       <div class="muted">Loading Last 5 game logs and projections…</div>
@@ -9909,6 +10186,8 @@ function render(full) {
       : `Updated ${fmtFreshness(state.data.updated)} · BE ${breakEven()}%`;
   }
   const sec = state.section;
+  if (sec === "props") ensureBoardSignalData(null, true);
+  syncSignalFilterUI();
   if (sec === "slip") { renderSlip(); return; }
   if (sec === "bets") { renderBets(); return; }
   if (sec === "preview") { renderPreview(); return; }
@@ -9946,16 +10225,18 @@ function render(full) {
   };
 
   if (state.view === "books") {
-    const hits = filterBasic(all).map((r) => ({ r, best: bestBookEdge(r) })).filter((x) => x.best && x.best.edge > 0.5);
+    const hits = filterBasic(all).map((r) => ({ r, best: bestBookEdge(r) })).filter((x) => x.best && x.best.edge > 0.5 && boardSignalMatches(x.r));
     hits.sort((a, b) => b.best.edge - a.best.edge);
     $("count").textContent = `${hits.length} books edges`;
     $("empty").style.display = hits.length ? "none" : "block";
-    $("empty").textContent = "No book is beating the market right now.";
+    const selectedBookSport = String($("sport")?.value || state.sport || "all").toUpperCase();
+    const bookEmpty = (signalFilterValue() !== "all" && selectedBookSport !== "ALL" && signalSportAvailability(selectedBookSport)) || (signalFilterValue() !== "all" ? "No book rows match this signal filter." : "No book is beating the market right now.");
+    $("empty").textContent = bookEmpty;
     $("headrow").innerHTML = `<th>Player</th><th>Stat</th><th>Line</th><th>Book</th><th>Price</th><th title="${escapeHtml(SHARP_FAIR_TOOLTIP)}">Fair</th><th title="${escapeHtml(SHARP_FAIR_TOOLTIP)}">Edge</th>`;
     $("tbody").innerHTML = hits.slice(0, 200).map(({ r, best }) => {
       const meta = extraBookMeta(best.book);
       return `<tr>
-        <td><div class="player-row">${headshotTag(r.headshot)}<button type="button" class="player-btn" data-player="${escapeHtml(r.player)}" data-eid="${escapeHtml(r.event_id || "")}" data-market="${escapeHtml(r.market || "")}" data-side="${escapeHtml(r.side)}">${escapeHtml(r.player)}${posTag(r)}</button></div>
+        <td><div class="player-row">${headshotTag(r.headshot)}<button type="button" class="player-btn" data-player="${escapeHtml(r.player)}" data-eid="${escapeHtml(r.event_id || "")}" data-market="${escapeHtml(r.market || "")}" data-side="${escapeHtml(r.side)}">${escapeHtml(r.player)}${posTag(r)}</button>${boardSignalBadge(r)}</div>
           <div class="game"><span class="sport-tag ${escapeHtml(String(r.sport || "").toLowerCase())}">${escapeHtml(r.sport || "")}</span> ${escapeHtml(matchup(r))}</div></td>
         <td>${escapeHtml(r.stat)}</td>
         <td class="line-cell"><div class="line-stack">${sideTag(r.side)}<div class="line-num">${r.line ?? ""}</div>${movePillHtml(r, best.price)}</div></td>
@@ -9977,7 +10258,7 @@ function render(full) {
                 <div class="pcard-top">
                   ${headshotTag(r.headshot)}
                   <div class="pcard-id">
-                    <div class="pcard-name"><button type="button" class="player-btn" data-player="${escapeHtml(r.player)}" data-eid="${escapeHtml(r.event_id || "")}" data-market="${escapeHtml(r.market || "")}" data-side="${escapeHtml(r.side)}" data-line="${escapeHtml(String(r.line ?? ""))}" data-book="${escapeHtml(best.book || "")}">${escapeHtml(r.player)}</button>${posTag(r)}</div>
+                    <div class="pcard-name"><button type="button" class="player-btn" data-player="${escapeHtml(r.player)}" data-eid="${escapeHtml(r.event_id || "")}" data-market="${escapeHtml(r.market || "")}" data-side="${escapeHtml(r.side)}" data-line="${escapeHtml(String(r.line ?? ""))}" data-book="${escapeHtml(best.book || "")}">${escapeHtml(r.player)}</button>${boardSignalBadge(r)}${posTag(r)}</div>
                     <div class="pcard-sub"><span class="sport-tag ${escapeHtml(String(r.sport || "").toLowerCase())}">${escapeHtml(r.sport || "")}</span>${escapeHtml(matchup(r))} · ${escapeHtml(fmtWhen(r.commence_time))}</div>
                   </div>
                 </div>
@@ -10233,7 +10514,18 @@ function render(full) {
     return;
   }
 
-  const rows = sortRows(collapseOffers(applyFilters(all)));
+  let filteredBoard = collapseOffers(applyFilters(all));
+  if (signalFilterValue() !== "all") {
+    const unique = new Map();
+    filteredBoard.forEach((r) => {
+      const found = boardSignal(r);
+      if (!found) return;
+      const key = sportOf(r) + "|" + gameKeyOf(r) + "|" + signalPlayKey(found.r, found.sig);
+      if (!unique.has(key) || r === found.r) unique.set(key, r);
+    });
+    filteredBoard = [...unique.values()];
+  }
+  const rows = sortRows(filteredBoard);
   const cap = state.rowCap || 200;
   const view = rows.slice(0, cap);
   const soccerNote = state.sport === "all" && !state.boardCache?.soccer ? " · select Soccer for soccer slate" : "";
@@ -10266,9 +10558,11 @@ function render(full) {
             : state.view === "kalshi"
               ? "No Kalshi contract matched to a traditional book line."
               : "No rows match these filters.";
-    $("empty").textContent = emptyMsg;
+    const selectedSport = String($("sport")?.value || state.sport || "all").toUpperCase();
+    const signalMessage = signalFilterValue() !== "all" && selectedSport !== "ALL" ? signalSportAvailability(selectedSport) : "";
+    $("empty").textContent = signalMessage || emptyMsg;
     if (effectiveLayout() === "cards" && $("cardGrid")) {
-      $("cardGrid").innerHTML = `<div class="empty">${escapeHtml(emptyMsg)}</div>`;
+      $("cardGrid").innerHTML = `<div class="empty">${escapeHtml(signalMessage || emptyMsg)}</div>`;
       syncMobileCardDeck();
     }
     return;
@@ -10289,14 +10583,15 @@ function render(full) {
     const sideClass = r.side === "Over" || r.side === "Yes" ? "over" : (r.side === "Under" || r.side === "No" ? "under" : "");
     const lineTxt = displayLine(r);
     const edge = rowEdge(r);
-    const sig = alignedSignal(r, { line: lineTxt, edge });
+    const boardSig = boardSignal(r);
+    const sig = boardSig && boardSig.tier === "aligned" ? boardSig.sig : null;
     const kv = rowExchangeVol(r);
     const conf = confidenceCueHtml(r, { edge, sig, kv });
     return `
       <tr class="${sig ? "is-aligned" : ""}">
         <td>
-          <div class="player-row">${headshotTag(r.headshot)}<button type="button" class="player-btn" data-player="${escapeHtml(r.player)}" data-eid="${escapeHtml(r.event_id || "")}" data-market="${escapeHtml(r.market || "")}" data-side="${escapeHtml(r.side)}" data-line="${escapeHtml(String(lineTxt ?? r.line ?? ""))}">${escapeHtml(r.player)}${posTag(r)}</button>${venueIcon(r)}${weatherIcon(r)}${flagIcons(r)}</div>
-          ${(sig || conf) ? `<div class="aligned-row-meta">${sig ? alignedBadgeHtml(sig) : ""}${conf}</div>` : ""}
+          <div class="player-row">${headshotTag(r.headshot)}<button type="button" class="player-btn" data-player="${escapeHtml(r.player)}" data-eid="${escapeHtml(r.event_id || "")}" data-market="${escapeHtml(r.market || "")}" data-side="${escapeHtml(r.side)}" data-line="${escapeHtml(String(lineTxt ?? r.line ?? ""))}">${escapeHtml(r.player)}${posTag(r)}</button>${boardSignalBadge(r)}${venueIcon(r)}${weatherIcon(r)}${flagIcons(r)}</div>
+          ${conf ? `<div class="aligned-row-meta">${conf}</div>` : ""}
           <div class="game"><span class="sport-tag ${escapeHtml(String(r.sport || "").toLowerCase())}">${escapeHtml(r.sport || "")}</span> ${escapeHtml(matchup(r))} · ${escapeHtml(fmtWhen(r.commence_time))}</div>
           <div class="script">${scriptLine(r)}${r.broadcasts ? ` · ${escapeHtml(r.broadcasts)}` : ""}</div>
         </td>
@@ -10350,7 +10645,7 @@ function currentBoardSignature() {
     $("minPct")?.value || "",
     ($("q")?.value || "").trim().toLowerCase(),
     state.arbDesk || "",
-    state.alignedOnly ? "1" : "0",
+    signalFilterValue(),
   ].join("|");
 }
 
@@ -10481,6 +10776,26 @@ function mobilePickHtml(top, opts = {}) {
   const book = key
     ? `<span class="mpick-book" title="${escapeHtml(meta?.name || key)}">${meta ? bookMark(meta, "sm") : "<span>" + escapeHtml(key) + "</span>"}<b>${escapeHtml(price || meta?.label || key)}</b>${differentLine ? "<small>@ " + escapeHtml(String(shownLine)) + "</small>" : ""}</span>`
     : '<span class="mpick-book muted">—</span>';
+  let otherSignalHtml = "";
+  if (opts.playerRows && !boardSignal(top)) {
+    const others = [];
+    const seen = new Set();
+    for (const r of opts.playerRows.slice(1)) {
+      const found = boardSignal(r);
+      if (!found) continue;
+      const k = sportOf(r) + "|" + gameKeyOf(r) + "|" + signalPlayKey(found.r, found.sig);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      others.push({ r, found });
+    }
+    others.sort((a, b) => (a.found.tier === "aligned" ? 0 : 1) - (b.found.tier === "aligned" ? 0 : 1));
+    if (others.length) {
+      const { r, found } = others[0];
+      const otherLine = displayLine(r) ?? r.line ?? "";
+      const otherAttrs = `data-player="${escapeHtml(r.player)}" data-eid="${escapeHtml(r.event_id || "")}" data-market="${escapeHtml(r.market || "")}" data-side="${escapeHtml(r.side)}" data-line="${escapeHtml(String(otherLine))}"`;
+      otherSignalHtml = `<button type="button" class="player-btn mpick-other-signal" ${otherAttrs}>${boardSignalBadge(r)}<span>Also: ${escapeHtml(found.sig.side)} ${escapeHtml(String(found.sig.line))} ${escapeHtml(r.stat)}${others.length > 1 ? " (+" + (others.length - 1) + ")" : ""}</span></button>`;
+    }
+  }
   const slip = top.dfs?.prizepicks
     ? `<button type="button" class="slip-add" aria-label="Add ${escapeHtml(top.player)} to slip" title="Add to slip" data-eid="${escapeHtml(top.event_id || "")}" data-player="${escapeHtml(top.player)}" data-stat="${escapeHtml(top.stat)}" data-line="${top.line ?? ""}" data-side="${escapeHtml(top.side)}">+ slip</button>`
     : "";
@@ -10488,8 +10803,9 @@ function mobilePickHtml(top, opts = {}) {
   return `<article class="pcard mpick ${tone}">
     <button type="button" class="mpick-head" ${attrs} aria-label="Open ${escapeHtml(top.player)}">${headshotTag(top.headshot)}</button>
     <div class="mpick-main">
-      <div class="mpick-first"><button type="button" class="player-btn mpick-name" ${attrs} title="${escapeHtml(top.player)} · ${escapeHtml(matchup(top) || "")} · ${escapeHtml(fmtWhen(top.commence_time))}">${escapeHtml(top.player)}</button>${book}</div>
+      <div class="mpick-first"><button type="button" class="player-btn mpick-name" ${attrs} title="${escapeHtml(top.player)} · ${escapeHtml(matchup(top) || "")} · ${escapeHtml(fmtWhen(top.commence_time))}">${escapeHtml(top.player)}</button>${boardSignalBadge(top)}${book}</div>
       <button type="button" class="mpick-play" ${attrs}>${sideTag(top.side)}<b>${escapeHtml(String(line))}</b>${movePillHtml(top, shown.price, { compact: true })}<span class="mpick-stat">${escapeHtml(top.stat || "")}</span></button>
+      ${otherSignalHtml}
     </div>
     <div class="mpick-score" title="${escapeHtml(SHARP_FAIR_TOOLTIP)}"><b class="${edgeClass(e)}">${e == null ? "—" : (e > 0 ? "+" : "") + Number(e).toFixed(1)}</b><small>${h != null ? Number(h).toFixed(1) + "% " + (opts.fair !== undefined ? "fair" : "hit") : "—"}</small></div>
     <div class="mpick-actions">${slip}<span title="Save to My Bets">${likeButton(pickFromRow(top, offer), "cell")}</span></div>
@@ -10526,11 +10842,13 @@ function playerCards(rows) {
     ? (b.vol - a.vol) || ((b.best ?? -99) - (a.best ?? -99))
     : (b.best ?? -99) - (a.best ?? -99));
   syncSortIndicators();
-  if (isMobilePicksList()) return cards.slice(0, 80).map(({ list }) => mobilePickHtml(list[0])).join("");
+  if (isMobilePicksList() && signalFilterValue() !== "all") return rows.slice(0, Math.max(80, state.rowCap || 0)).map((r) => mobilePickHtml(r)).join("");
+  if (isMobilePicksList()) return cards.slice(0, 80).map(({ list }) => mobilePickHtml(list[0], { playerRows: list })).join("");
   return cards.slice(0, 80).map(({ list }) => {
     const top = list[0];
     const topEdge = rowEdge(top);
-    const topSig = alignedSignal(top, { line: displayLine(top), edge: topEdge });
+    const topBoardSig = boardSignal(top);
+    const topSig = topBoardSig && topBoardSig.tier === "aligned" ? topBoardSig.sig : null;
     const topKv = rowExchangeVol(top);
     const topConf = confidenceCueHtml(top, { edge: topEdge, sig: topSig, kv: topKv });
     const tone = topEdge == null ? "" : topEdge >= 0 ? "up" : "down";
@@ -10547,9 +10865,9 @@ function playerCards(rows) {
       </div>`;
     const lines = list.slice(1, 6).map((r) => {
       const edge = rowEdge(r);
-      const rSig = alignedSignal(r, { line: displayLine(r), edge });
+      const rBoardSig = boardSignal(r);
       return `<div class="pline" data-player="${escapeHtml(r.player)}" data-eid="${escapeHtml(r.event_id || "")}" data-market="${escapeHtml(r.market || "")}" data-side="${escapeHtml(r.side)}" data-line="${escapeHtml(String(displayLine(r) ?? r.line ?? ""))}">
-        <div class="pline-main">${sideTag(r.side)} <span class="pline-stat">${escapeHtml(r.stat || "")}</span> <span class="line-num">${displayLine(r) ?? "—"}</span>${rSig ? alignedBadgeHtml(rSig, true) : ""}</div>
+        <div class="pline-main">${sideTag(r.side)} <span class="pline-stat">${escapeHtml(r.stat || "")}</span> <span class="line-num">${displayLine(r) ?? "—"}</span>${rBoardSig ? boardSignalBadge(r) : ""}</div>
         <div class="pline-edge ${edgeClass(edge)}">${edge == null ? "—" : (edge > 0 ? "+" : "") + edge.toFixed(1)}<small>${hitPct(r) != null ? hitPct(r).toFixed(1) + "%" : ""}</small></div>
       </div>`;
     }).join("");
@@ -10558,7 +10876,7 @@ function playerCards(rows) {
       <div class="pcard-top">
         ${headshotTag(top.headshot)}
         <div class="pcard-id">
-          <div class="pcard-name"><button type="button" class="player-btn" data-player="${escapeHtml(top.player)}" data-eid="${escapeHtml(top.event_id || "")}" data-market="${escapeHtml(top.market || "")}" data-side="${escapeHtml(top.side)}" data-line="${escapeHtml(String(displayLine(top) ?? top.line ?? ""))}">${escapeHtml(top.player)}</button>${posTag(top)}${flagIcons(top)}</div>
+          <div class="pcard-name"><button type="button" class="player-btn" data-player="${escapeHtml(top.player)}" data-eid="${escapeHtml(top.event_id || "")}" data-market="${escapeHtml(top.market || "")}" data-side="${escapeHtml(top.side)}" data-line="${escapeHtml(String(displayLine(top) ?? top.line ?? ""))}">${escapeHtml(top.player)}</button>${posTag(top)}${boardSignalBadge(top)}${flagIcons(top)}</div>
           <div class="pcard-sub"><span class="sport-tag ${escapeHtml(String(top.sport || "").toLowerCase())}">${escapeHtml(top.sport || "")}</span>${escapeHtml(matchup(top))} · ${escapeHtml(fmtWhen(top.commence_time))}</div>
         </div>
       </div>
@@ -10838,8 +11156,17 @@ $("minBooks")?.addEventListener("change", () => {
   state.minBooks = !!$("minBooks").checked;
   render();
 });
+restoreSignalFilter();
+$("signalFilter")?.addEventListener("change", () => {
+  setSignalFilter($("signalFilter").value);
+  state.rowCap = 200;
+  render();
+});
+$("signalFilterInfo")?.addEventListener("click", () => {
+  toast($("signalFilterInfo").title);
+});
 $("alignedOnly")?.addEventListener("change", () => {
-  state.alignedOnly = !!$("alignedOnly").checked;
+  setSignalFilter($("alignedOnly").checked ? "aligned" : "all");
   state.rowCap = 200;
   render();
 });
@@ -13887,8 +14214,7 @@ function renderPresetsBar() {
 
 function resetPresetDefaults() {
   state.activePreset = "";
-  state.alignedOnly = false;
-  if ($("alignedOnly")) $("alignedOnly").checked = false;
+  setSignalFilter("all");
   state.minBooks = true;
   if ($("minBooks")) $("minBooks").checked = true;
   if ($("tier")) $("tier").value = "standard";
@@ -13933,9 +14259,10 @@ function applyPreset(preset) {
   if (preset.stat !== undefined && $("stat")) $("stat").value = preset.stat;
   if (preset.when !== undefined && $("when")) $("when").value = preset.when;
   if (preset.minPct !== undefined && $("minPct")) $("minPct").value = String(preset.minPct);
-  if (preset.alignedOnly !== undefined) {
-    state.alignedOnly = !!preset.alignedOnly;
-    if ($("alignedOnly")) $("alignedOnly").checked = state.alignedOnly;
+  if (preset.signalFilter !== undefined) {
+    setSignalFilter(preset.signalFilter);
+  } else if (preset.alignedOnly !== undefined) {
+    setSignalFilter(preset.alignedOnly ? "aligned" : "all");
   }
   if (preset.minBooks !== undefined) {
     state.minBooks = !!preset.minBooks;
@@ -14001,6 +14328,7 @@ document.addEventListener("submit", (e) => {
     when: $("when")?.value || "",
     minPct: $("minPct")?.value || "",
     alignedOnly: !!state.alignedOnly,
+    signalFilter: signalFilterValue(),
     minBooks: !!state.minBooks,
     sortKey: state.sortKey || "ev",
     sortDir: state.sortDir || "desc",

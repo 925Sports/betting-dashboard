@@ -14,7 +14,7 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="+EV Dashboard" />
-  <link rel="stylesheet" href="./styles.css?v=0101lean1" />
+  <link rel="stylesheet" href="./styles.css?v=0101sig1" />
   <link rel="stylesheet" href="./nba-gamecast.css?v=1230past1" />
 </head>
 <body>
@@ -195,9 +195,16 @@
       <label class="chk" title="Ignore Fantasy Score. Requires two sportsbook prices.">
         <input type="checkbox" id="minBooks" checked /> 2+ books
       </label>
-      <label class="chk aligned-chk" title="Only show plays where +EV Edge, Last 5 hit rate (4/5 or 5/5), and Projections all agree.">
-        <input type="checkbox" id="alignedOnly" /> ★ All signals agree
-      </label>
+      <span class="signal-filter-wrap" id="signalFilterWrap">
+        <input type="checkbox" id="alignedOnly" hidden aria-hidden="true" tabindex="-1" />
+        <select id="signalFilter" class="signal-filter" aria-label="Signal filter" title="Filter plays by All Signals Agree and Strong Lean.">
+          <option value="all">Signals: All</option>
+          <option value="aligned" title="Positive edge + Last 5 at least 4/5 + projections agree.">★ All Signals Agree</option>
+          <option value="lean" title="Books favor this side (above 50%) + Last 5 at least 4/5 + projections agree; edge is not positive.">◆ Strong Lean</option>
+          <option value="both" title="Show both All Signals Agree and Strong Lean plays.">★ + ◆ Both tiers</option>
+        </select>
+        <button type="button" id="signalFilterInfo" class="signal-filter-info" aria-label="Signal filter information">ⓘ</button>
+      </span>
       <select id="sortSelect" aria-label="Sort props" title="Sort main board">
         <option value="ev">Sort: Edge</option>
         <option value="pct_to_hit">Sort: % to Hit</option>
@@ -219,6 +226,7 @@
     </div>
 
     <div class="presets-bar" id="presetsBar"></div>
+    <div id="signalFilterNote" class="signal-filter-note" role="status" hidden></div>
 
     <div class="books-bar" id="booksBar">
       <div class="books-bar-head">
@@ -673,7 +681,7 @@
     <div class="popup-card" id="popupCard"></div>
   </div>
   <div id="flagTip" class="flag-tip" hidden></div>
-  <script src="./app.js?v=0101lean1"></script>
+  <script src="./app.js?v=0101sig1"></script>
   <script src="./nba-gamecast.js?v=1230past1"></script>
   <div id="tourRoot" hidden aria-hidden="true">
     <div class="tour-blocker cut" id="tourBlocker"></div>
