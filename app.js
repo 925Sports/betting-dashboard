@@ -1166,6 +1166,12 @@ function alignedEligible(row, line, src) {
   return false;
 }
 
+const SIGNAL_TIERS = {
+  aligned: { minEdgeExclusive: 0, maxPreviewRows: 10 },
+  shared: { recentGames: 5, minHits: 4, minGraded: 4, minHitPct: 80, projectionMargin: 0.05 },
+  lean: { minFairPctExclusive: 50, maxEdgeInclusive: 0 },
+};
+
 function alignedSignal(row, opts = {}) {
   if (!row || !row.player || !row.stat) return null;
   if (sportOf(row) !== "NBA") return null;
@@ -1183,19 +1189,26 @@ function alignedSignal(row, opts = {}) {
   if (!Number.isFinite(line)) return null;
 
   const edge = opts.edge !== undefined ? opts.edge : rowEdge(row);
-  if (edge == null || !Number.isFinite(Number(edge)) || Number(edge) <= 0) return null;
+  if (edge == null || !Number.isFinite(Number(edge))) return null;
+  let fairPct = null;
+  if (opts.lean) {
+    if (Number(edge) > SIGNAL_TIERS.lean.maxEdgeInclusive) return null;
+    fairPct = hitPct(row);
+    if (fairPct == null || fairPct === "" || !Number.isFinite(Number(fairPct)) || !(Number(fairPct) > SIGNAL_TIERS.lean.minFairPctExclusive)) return null;
+    fairPct = Number(fairPct);
+  } else if (Number(edge) <= SIGNAL_TIERS.aligned.minEdgeExclusive) return null;
 
   const stamp = `${state.view}|${state.nbaLogMap ? 1 : 0}|${state.nbaSheetProj?.size || 0}|${state.nbaRoster?.length || 0}|${state.nbaOnOff?.length || 0}|${state.nbaWithWithout?.length || 0}`;
   if (stamp !== _alignedCacheStamp) {
     _alignedCache.clear();
     _alignedCacheStamp = stamp;
   }
-  const cacheKey = `${normName(row.player)}|${normName(row.stat)}|${side}|${line.toFixed(2)}|${Number(edge).toFixed(1)}|${opts.src || ""}|${row.pp_tier || ""}`;
+  const cacheKey = `${normName(row.player)}|${normName(row.stat)}|${side}|${line.toFixed(2)}|${Number(edge).toFixed(1)}|${opts.src || ""}|${row.pp_tier || ""}` + (opts.lean ? `|lean|${fairPct}` : "");
   if (_alignedCache.has(cacheKey)) return _alignedCache.get(cacheKey);
 
   // 2. Last 5 game log hit rate (same math as popup Chart/Game Log & Hot/Cold)
-  const hit = nbaRecentHit({ ...row, line, side }, 5);
-  if (!hit || hit.graded < 4 || hit.hits < 4 || hit.pct < 80) {
+  const hit = nbaRecentHit({ ...row, line, side }, SIGNAL_TIERS.shared.recentGames);
+  if (!hit || hit.graded < SIGNAL_TIERS.shared.minGraded || hit.hits < SIGNAL_TIERS.shared.minHits || hit.pct < SIGNAL_TIERS.shared.minHitPct) {
     _alignedCache.set(cacheKey, null);
     return null;
   }
@@ -1236,7 +1249,7 @@ function alignedSignal(row, opts = {}) {
   }
 
   const over = side === "Over";
-  const projAgrees = over ? proj > line + 0.05 : proj < line - 0.05;
+  const projAgrees = over ? proj > line + SIGNAL_TIERS.shared.projectionMargin : proj < line - SIGNAL_TIERS.shared.projectionMargin;
   if (!projAgrees) {
     _alignedCache.set(cacheKey, null);
     return null;
@@ -1253,6 +1266,7 @@ function alignedSignal(row, opts = {}) {
     proj: +proj.toFixed(1),
     projLabel,
     onOffProj: onOffProj != null ? +Number(onOffProj).toFixed(1) : null,
+    ...(opts.lean ? { fairPct } : {}),
   };
   _alignedCache.set(cacheKey, res);
   return res;
@@ -6421,25 +6435,24 @@ function gpLegFromRow(r, info) {
   };
 }
 
-function previewAligned(rows) {
-  const sport = sportOf((rows || []).find((r) => sportOf(r)) || {});
-  if (sport !== "NBA") return "";
-  if ((state.nbaLogLoading && !state.nbaLogMap) || (state.nbaSheetProjLoading && !state.nbaSheetProj)) {
-    return `<div class="preview-card gp-aligned-card">
-      <div class="gp-aligned-head"><h3>★ All Signals Agree · Edge + L5 + Proj</h3></div>
-      <div class="muted">Loading Last 5 game logs and projections…</div>
-    </div>`;
-  }
+function signalPlayKey(r, sig) {
+  return `${normName(r.player)}|${normName(r.stat)}|${sig.side}|${sig.line.toFixed(2)}`;
+}
+
+function collectPreviewSignals(rows) {
   const byKey = new Map();
+  const leanByKey = new Map();
   const consider = (r, line, edge, src, srcKey) => {
-    if (edge == null || edge <= 0 || !Number.isFinite(Number(line))) return;
+    if (edge == null || !Number.isFinite(Number(line))) return;
     if (!Number.isFinite(Number(line)) || Number(line) <= 0) return;
     if (/courtside/i.test(String(src || ""))) return;
-    const sig = alignedSignal(r, { line, edge, src: srcKey });
+    const lean = edge <= SIGNAL_TIERS.lean.maxEdgeInclusive;
+    const sig = alignedSignal(r, lean ? { line, edge, src: srcKey, lean: true } : { line, edge, src: srcKey });
     if (!sig) return;
-    const key = `${normName(r.player)}|${normName(r.stat)}|${sig.side}|${sig.line.toFixed(2)}`;
-    const prev = byKey.get(key);
-    if (!prev || sig.edge > prev.sig.edge) byKey.set(key, { r, sig, src });
+    const key = signalPlayKey(r, sig);
+    const target = lean ? leanByKey : byKey;
+    const prev = target.get(key);
+    if (!prev || sig.edge > prev.sig.edge) target.set(key, { r, sig, src });
   };
 
   // 1. Standard PrizePicks lines first
@@ -6483,12 +6496,15 @@ function previewAligned(rows) {
     consider(r, r.line, best.edge, bLabel, "books");
   });
 
-  const hits = [...byKey.values()]
-    .sort((a, b) => (b.sig.perfect ? 1 : 0) - (a.sig.perfect ? 1 : 0) || b.sig.hits - a.sig.hits || b.sig.edge - a.sig.edge)
-    .slice(0, 10);
+  // Exclude every full-tier play, including any beyond the top-tier display limit.
+  const leans = [...leanByKey.entries()]
+    .filter(([key]) => !byKey.has(key))
+    .map(([, value]) => value)
+    .sort((a, b) => (b.sig.perfect ? 1 : 0) - (a.sig.perfect ? 1 : 0) || b.sig.hits - a.sig.hits || b.sig.fairPct - a.sig.fairPct || b.sig.edge - a.sig.edge);
+  return { byKey, leans };
+}
 
-  const bodyHtml = `<div class="corr-why">Plays in this game where +EV Edge is positive, the player hit at least 4 of their Last 5 games on this line, and Projections agree with the bet side.</div>
-    ${hits.length ? `<div class="gp-aligned-list">${hits.map(({ r, sig, src }) => {
+function previewSignalRow({ r, sig, src }, lean = false) {
       const bKey = src === "PP Std" ? "prizepicks" : src === "UD Std" ? "underdog" : "board";
       const leg = gpLegFromRow(r, { line: sig.line, side: sig.side, bookKey: bKey, book: src, edge: sig.edge });
       const sel = state.gpSelected.has(leg.selKey);
@@ -6501,13 +6517,52 @@ function previewAligned(rows) {
         <span class="gp-pill src${src === "PP Demon" ? " demon" : ""}">${escapeHtml(src)}</span>
       </div>
       <div class="gp-sig-pills">
-        <span class="gp-pill edge">Edge +${sig.edge.toFixed(1)}</span>
+        ${lean ? `<span class="gp-pill lean-hit" title="${escapeHtml(SHARP_FAIR_TOOLTIP)}">To Hit ${sig.fairPct.toFixed(1)}%</span>` : ""}
+        <span class="gp-pill edge${lean ? " lean-edge" : ""}">Edge ${lean ? (sig.edge > 0 ? "+" : "") + sig.edge.toFixed(1) : "+" + sig.edge.toFixed(1)}</span>
         <span class="gp-pill l5 ${sig.perfect ? "perfect" : ""}">L5 ${sig.hits}/${sig.graded}</span>
         <span class="gp-pill proj">Proj ${sig.proj.toFixed(1)} vs ${sig.line}</span>
       </div>
     </div>`;
-    }).join("")}</div>` : `<div class="muted" style="margin-top:8px">No plays in this game have +EV Edge, Last 5 (4/5+), and Projections all agreeing right now.</div>`}`;
-  return gpCollapsible("aligned", "★ All Signals Agree · Edge + Last 5 + Projections", `${hits.length} aligned`, bodyHtml, { extraClass: "gp-aligned-card" });
+}
+
+function popupStrongLean(focus) {
+  if (!focus || sportOf(focus) !== "NBA" || !state.nbaLogMap || !state.nbaSheetProj) return null;
+  const line = Number(displayLine(focus) ?? focus.line);
+  const edge = rowEdge(focus);
+  const pct = hitPct(focus);
+  if (!Number.isFinite(line) || line <= 0 || edge == null || !Number.isFinite(Number(edge)) || Number(edge) > SIGNAL_TIERS.lean.maxEdgeInclusive) return null;
+  if (pct == null || !Number.isFinite(Number(pct)) || !(Number(pct) > SIGNAL_TIERS.lean.minFairPctExclusive)) return null;
+  const key = signalPlayKey(focus, { side: String(focus.side || ""), line });
+  const game = gameKeyOf(focus);
+  const rows = (state.data?.props || []).filter((r) =>
+    sportOf(r) === "NBA" && normName(r.player) === normName(focus.player) &&
+    (!game || gameKeyOf(r) === game)
+  );
+  const collected = collectPreviewSignals(rows);
+  const found = collected.leans.find(({ r, sig }) => signalPlayKey(r, sig) === key);
+  return found ? found.sig : null;
+}
+
+function previewAligned(rows) {
+  const sport = sportOf((rows || []).find((r) => sportOf(r)) || {});
+  if (sport !== "NBA") return "";
+  if ((state.nbaLogLoading && !state.nbaLogMap) || (state.nbaSheetProjLoading && !state.nbaSheetProj)) {
+    return `<div class="preview-card gp-aligned-card">
+      <div class="gp-aligned-head"><h3>★ All Signals Agree · Edge + L5 + Proj</h3></div>
+      <div class="muted">Loading Last 5 game logs and projections…</div>
+    </div>`;
+  }
+  const { byKey, leans } = collectPreviewSignals(rows);
+  const hits = [...byKey.values()]
+    .sort((a, b) => (b.sig.perfect ? 1 : 0) - (a.sig.perfect ? 1 : 0) || b.sig.hits - a.sig.hits || b.sig.edge - a.sig.edge)
+    .slice(0, SIGNAL_TIERS.aligned.maxPreviewRows);
+
+  const bodyHtml = `<div class="corr-why">Plays in this game where +EV Edge is positive, the player hit at least 4 of their Last 5 games on this line, and Projections agree with the bet side.</div>
+    ${hits.length ? `<div class="gp-aligned-list">${hits.map((item) => previewSignalRow(item)).join("")}</div>` : `<div class="muted" style="margin-top:8px">No plays in this game have +EV Edge, Last 5 (4/5+), and Projections all agreeing right now.</div>`}`;
+  const alignedHtml = gpCollapsible("aligned", "★ All Signals Agree · Edge + Last 5 + Projections", `${hits.length} aligned`, bodyHtml, { extraClass: "gp-aligned-card" });
+  const leanHtml = `<div class="corr-why">Books lean this way, the last 5 hit, and projections agree, but the price is below the +EV break-even.</div>
+    ${leans.length ? `<div class="gp-aligned-list">${leans.map((item) => previewSignalRow(item, true)).join("")}</div>` : `<div class="muted" style="margin-top:8px">No additional lean plays in this game have the books, Last 5 (4/5+), and Projections agreeing right now.</div>`}`;
+  return alignedHtml + gpCollapsible("strong-lean", "◆ Strong Lean · Books Favor + Last 5 + Projections", `${leans.length} leaning`, leanHtml, { extraClass: "gp-lean-card" });
 }
 
 function previewBestMarkets(rows) {
@@ -10911,9 +10966,10 @@ function betSummary(focus, recs, oppRow) {
   const shown = Number.isFinite(lineN) ? lineN : (lineShown ?? "");
   const avg = l5 ? Number(l5.avg) : NaN;
   const avgWord = Number.isFinite(avg) && Number.isFinite(lineN) ? (avg > lineN ? "above" : avg < lineN ? "below" : "right on") : "";
-  const kicker = edge == null ? "No sheet price" : !good ? "Weak" : recentCold ? "Mixed" : thin ? "Lean" : "Strong";
+  const strongLean = !good && edge != null ? popupStrongLean(focus) : null;
+  const kicker = strongLean ? "Lean" : edge == null ? "No sheet price" : !good ? "Weak" : recentCold ? "Mixed" : thin ? "Lean" : "Strong";
   const rows = [];
-  rows.push(`<div class="sum-kicker${recentCold || !good ? " warn" : ""}">${kicker}</div>`);
+  rows.push(`<div class="sum-kicker${strongLean ? " strong-lean" : recentCold || !good ? " warn" : ""}">${kicker}</div>`);
   rows.push(`<p><b>The bet:</b> ${escapeHtml(focus.player)} ${escapeHtml(focus.side || "")} ${shown ?? ""} ${escapeHtml(focus.stat)} · ${escapeHtml(matchup(focus) || "this game")}.</p>`);
   const cash = hitPct(focus);
   if (cash != null) {
@@ -10974,7 +11030,11 @@ function betSummary(focus, recs, oppRow) {
     whatMain = "Pass.";
     whatSub = "Not enough of a signal either way.";
   }
-  if (whatMain) {
+  if (strongLean) {
+    whatMain = `Lean ${focus.side}: books, form and projections agree; price is below break-even, so smaller stake or use as a filler leg.`;
+    whatSub = `Last 5: ${strongLean.hits}/${strongLean.graded}. ${strongLean.projLabel} ${strongLean.proj.toFixed(1)} vs ${strongLean.line}.`;
+    rows.push(`<div class="what-box strong-lean"><b>WHAT TO DO</b><div class="what-main">${escapeHtml(whatMain)}</div><div class="what-sub">${escapeHtml(whatSub)}</div></div>`);
+  } else if (whatMain) {
     rows.push(`<div class="what-box"><b>WHAT TO DO</b><div class="what-main">${escapeHtml(whatMain)}</div><div class="what-sub">${escapeHtml(whatSub)}</div></div>`);
   }
   return rows.join("");

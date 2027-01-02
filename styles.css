@@ -4702,3 +4702,47 @@ tr.arb-gone td:nth-child(6) .pct,
   .bet-move { padding: 6px 8px; font-size: 12px; }
   .bets-move-summary { padding: 8px 10px; gap: 4px 10px; font-size: 12px; }
 }
+
+/* Game Preview: secondary Strong Lean tier */
+.gp-lean-card {
+  border-color: rgba(45, 212, 191, 0.36);
+  background: linear-gradient(180deg, rgba(45, 212, 191, 0.055), rgba(14, 22, 38, 0.96) 55%);
+}
+.gp-lean-card .gp-collapse-title h3 { color: #7dd3d0; }
+.gp-lean-card .gp-count-pill {
+  background: rgba(45, 212, 191, 0.14);
+  color: #8ee6dc;
+}
+.gp-lean-card .gp-aligned-row.perfect:not(.is-selected) { border-color: rgba(45, 212, 191, 0.32); }
+.gp-lean-card .gp-pill.lean-hit,
+.gp-lean-card .gp-pill.l5.perfect {
+  background: rgba(45, 212, 191, 0.13);
+  border: 1px solid rgba(45, 212, 191, 0.32);
+  color: #8ee6dc;
+}
+.gp-lean-card .gp-pill.edge.lean-edge {
+  background: rgba(244, 114, 114, 0.10);
+  border-color: rgba(244, 114, 114, 0.30);
+  color: #fca5a5;
+}
+.sum-kicker.strong-lean {
+  background: rgba(45, 212, 191, 0.15);
+  color: #8ee6dc;
+}
+.what-box.strong-lean {
+  background: rgba(13, 45, 46, 0.65);
+  border-color: rgba(45, 212, 191, 0.40);
+}
+.what-box.strong-lean b { color: #7dd3d0; }
+.what-box.strong-lean .what-main {
+  font-size: 14px;
+  line-height: 1.4;
+  font-weight: 700;
+}
+@media (max-width: 800px) {
+  .gp-lean-card { max-width: 100%; min-width: 0; }
+  .gp-lean-card .gp-aligned-left { max-width: 100%; }
+  .gp-lean-card .gp-sig-pills { width: 100%; gap: 5px; }
+  .gp-lean-card .gp-pill { white-space: normal; }
+  .gp-lean-card .gp-collapse-title h3 { overflow-wrap: anywhere; }
+}
